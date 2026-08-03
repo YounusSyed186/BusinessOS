@@ -1,0 +1,30 @@
+
+> businessos-ai@1.0.0 dev
+> next dev
+
+  ▲ Next.js 14.2.35
+  - Local:        http://localhost:3001
+  - Environments: .env
+
+ ✓ Starting...
+ ✓ Ready in 1962ms
+ ○ Compiling /src/middleware ...
+ ✓ Compiled /src/middleware in 1329ms (126 modules)
+ ○ Compiling /_not-found ...
+ ✓ Compiled /_not-found in 5.2s (496 modules)
+ ✓ Compiled in 491ms (255 modules)
+ GET /DesignerSale%20Prototype.html?vscode-livepreview=true 404 in 81ms
+ ○ Compiling / ...
+ ✓ Compiled / in 2.2s (535 modules)
+ GET / 307 in 2821ms
+ ○ Compiling /auth/login ...
+ ✓ Compiled /auth/login in 1482ms (648 modules)
+ GET /auth/login 200 in 1711ms
+ ○ Compiling /_not-found ...
+ ✓ Compiled /_not-found in 1749ms (277 modules)
+ HEAD /curated/minimalist-wardrobe 404 in 2208ms
+ GET /curated/minimalist-wardrobe 404 in 48ms
+ ○ Compiling / ...
+ ✓ Compiled / in 862ms (314 modules)
+ GET / 307 in 1282ms
+ GET /auth/login 200 in 111ms

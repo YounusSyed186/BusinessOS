@@ -1,0 +1,71 @@
+import { createServerClient, type CookieOptions } from '@supabase/ssr'
+import { NextResponse } from 'next/server'
+import type { NextRequest } from 'next/server'
+
+export async function middleware(request: NextRequest) {
+  const path = request.nextUrl.pathname
+  let response = NextResponse.next({ request })
+  const requestId = request.headers.get('x-request-id') || crypto.randomUUID()
+  const supabase = createServerClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+    {
+      cookies: {
+        getAll: () => request.cookies.getAll(),
+        setAll(cookiesToSet: Array<{ name: string; value: string; options: CookieOptions }>) {
+          cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value))
+          response = NextResponse.next({ request })
+          cookiesToSet.forEach(({ name, value, options }) =>
+            response.cookies.set(name, value, options)
+          )
+        },
+      },
+    }
+  )
+  const { data: { user } } = await supabase.auth.getUser()
+  response.headers.set('x-request-id', requestId)
+
+  // Public paths that don't require authentication
+  const publicPaths = ['/', '/auth/login', '/auth/signup', '/auth/callback']
+  const isPublicPath = publicPaths.some(publicPath => 
+    path === publicPath || path.startsWith('/auth/')
+  )
+
+  if (isPublicPath) {
+    if (user && (path === '/auth/login' || path === '/auth/signup')) {
+      return redirectWithCookies(new URL('/dashboard', request.url), response)
+    }
+    return response
+  }
+
+  // Protected paths require authentication
+  const protectedPaths = ['/dashboard', '/conversations', '/customers', '/leads', '/appointments', '/knowledge', '/settings', '/integrations']
+  const isProtectedPath = protectedPaths.some(protectedPath => 
+    path === protectedPath || path.startsWith(protectedPath + '/')
+  )
+
+  if (!isProtectedPath) {
+    return response
+  }
+
+  if (!user) {
+    const loginUrl = new URL('/auth/login', request.url)
+    loginUrl.searchParams.set('next', path + request.nextUrl.search)
+    return redirectWithCookies(loginUrl, response)
+  }
+  return response
+}
+
+export const config = {
+  matcher: [
+    '/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
+  ],
+}
+
+function redirectWithCookies(url: URL, source: NextResponse) {
+  const redirect = NextResponse.redirect(url)
+  source.cookies.getAll().forEach(cookie => redirect.cookies.set(cookie))
+  const requestId = source.headers.get('x-request-id')
+  if (requestId) redirect.headers.set('x-request-id', requestId)
+  return redirect
+}
