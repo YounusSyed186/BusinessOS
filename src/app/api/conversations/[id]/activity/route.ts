@@ -18,7 +18,6 @@ export async function GET(
       .from('conversations')
       .select('id')
       .eq('id', params.id)
-      .eq('user_id', user.id)
       .single()
 
     if (convError || !conversation) {

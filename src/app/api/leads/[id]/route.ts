@@ -22,7 +22,6 @@ export async function GET(
         conversation:conversations(*)
       `)
       .eq('id', params.id)
-      .eq('user_id', user.id)
       .single()
 
     if (error) {
@@ -54,10 +53,10 @@ export async function PUT(
       .from('leads')
       .update({
         ...validatedData,
+        updated_by: user.id,
         updated_at: new Date().toISOString(),
       })
       .eq('id', params.id)
-      .eq('user_id', user.id)
       .select()
       .single()
 
@@ -68,7 +67,7 @@ export async function PUT(
     // Log activity
     await supabase.from('conversation_activity').insert({
       conversation_id: lead.conversation_id,
-      user_id: user.id,
+      actor_user_id: user.id,
       activity_type: 'lead_updated',
       description: `Lead status updated to ${validatedData.status || 'updated'}`,
       actor_type: 'human',
@@ -99,7 +98,6 @@ export async function DELETE(
       .from('leads')
       .delete()
       .eq('id', params.id)
-      .eq('user_id', user.id)
 
     if (error) {
       return NextResponse.json({ success: false, error: error.message }, { status: 500 })

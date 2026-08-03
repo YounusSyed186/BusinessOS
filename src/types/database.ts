@@ -33,7 +33,24 @@ export type ActivityType =
   | 'conversation_resolved'
   | 'conversation_reopened'
 
-export type ActorType = 'ai' | 'human' | 'system' | 'customer'
+export type ActorType = 'ai' | 'human' | 'employee' | 'system' | 'customer'
+
+export type EmployeeRole = 'admin' | 'staff'
+export type EmployeeStatus = 'invited' | 'active' | 'disabled'
+
+export interface Employee {
+  id: string
+  user_id?: string
+  email: string
+  display_name?: string
+  role: EmployeeRole
+  status: EmployeeStatus
+  invited_by?: string
+  invited_at: string
+  last_seen_at?: string
+  created_at: string
+  updated_at: string
+}
 
 export type SourceType = 'pdf' | 'document' | 'text' | 'faq' | 'website' | 'manual'
 
@@ -43,7 +60,6 @@ export type AppointmentStatus = 'scheduled' | 'completed' | 'cancelled' | 'no_sh
 
 export interface Profile {
   id: string
-  user_id: string
   business_name: string
   business_description?: string
   business_phone?: string
@@ -57,7 +73,6 @@ export interface Profile {
 
 export interface BusinessSettings {
   id: string
-  user_id: string
   ai_enabled: boolean
   ai_name: string
   ai_personality: string
@@ -73,7 +88,6 @@ export interface BusinessSettings {
 
 export interface Customer {
   id: string
-  user_id: string
   phone_number: string
   name?: string
   email?: string
@@ -87,13 +101,13 @@ export interface Customer {
 
 export interface Conversation {
   id: string
-  user_id: string
   customer_id: string
   channel: Channel
   provider: Provider
   external_conversation_id?: string
   status: ConversationStatus
   handling_mode: HandlingMode
+  human_takeover_until?: string
   assigned_agent?: string
   last_message_at?: string
   created_at: string
@@ -104,7 +118,6 @@ export interface Message {
   id: string
   conversation_id: string
   customer_id: string
-  user_id: string
   direction: MessageDirection
   sender_type: SenderType
   message_type: MessageType
@@ -118,7 +131,7 @@ export interface Message {
 export interface ConversationActivity {
   id: string
   conversation_id: string
-  user_id: string
+  actor_user_id?: string
   activity_type: ActivityType
   description: string
   actor_type: ActorType
@@ -128,7 +141,6 @@ export interface ConversationActivity {
 
 export interface KnowledgeDocument {
   id: string
-  user_id: string
   title: string
   source_type: SourceType
   source_url?: string
@@ -142,7 +154,6 @@ export interface KnowledgeDocument {
 export interface KnowledgeChunk {
   id: string
   document_id: string
-  user_id: string
   content: string
   embedding: number[]
   metadata: Record<string, any>
@@ -152,7 +163,6 @@ export interface KnowledgeChunk {
 
 export interface Lead {
   id: string
-  user_id: string
   customer_id: string
   conversation_id: string
   status: LeadStatus
@@ -168,7 +178,6 @@ export interface Lead {
 
 export interface Appointment {
   id: string
-  user_id: string
   customer_id: string
   conversation_id: string
   title: string
@@ -183,7 +192,6 @@ export interface Appointment {
 
 export interface Integration {
   id: string
-  user_id: string
   provider: Provider
   is_enabled: boolean
   is_connected: boolean

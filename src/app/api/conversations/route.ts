@@ -13,11 +13,11 @@ export async function GET(request: Request) {
 
     const { searchParams } = new URL(request.url)
     const filters = conversationSearchSchema.parse({
-      search: searchParams.get('search'),
-      status: searchParams.get('status'),
-      handling_mode: searchParams.get('handling_mode'),
-      channel: searchParams.get('channel'),
-      provider: searchParams.get('provider'),
+      search: searchParams.get('search') || undefined,
+      status: searchParams.get('status') || undefined,
+      handling_mode: searchParams.get('handling_mode') || undefined,
+      channel: searchParams.get('channel') || undefined,
+      provider: searchParams.get('provider') || undefined,
       page: searchParams.get('page'),
       limit: searchParams.get('limit'),
     })
@@ -31,7 +31,6 @@ export async function GET(request: Request) {
         *,
         customer:customers(*)
       `, { count: 'exact' })
-      .eq('user_id', user.id)
 
     // Apply filters
     if (filters.status) {
@@ -89,12 +88,11 @@ export async function POST(request: Request) {
     const body = await request.json()
     const validatedData = createConversationSchema.parse(body)
 
-    // Verify customer belongs to user
+    // Verify the shared customer exists.
     const { data: customer, error: customerError } = await supabase
       .from('customers')
       .select('id')
       .eq('id', validatedData.customer_id)
-      .eq('user_id', user.id)
       .single()
 
     if (customerError || !customer) {
@@ -104,7 +102,8 @@ export async function POST(request: Request) {
     const { data: conversation, error } = await supabase
       .from('conversations')
       .insert({
-        user_id: user.id,
+        created_by: user.id,
+        updated_by: user.id,
         ...validatedData,
       })
       .select()
@@ -117,10 +116,10 @@ export async function POST(request: Request) {
     // Log activity
     await supabase.from('conversation_activity').insert({
       conversation_id: conversation.id,
-      user_id: user.id,
+      actor_user_id: user.id,
       activity_type: 'conversation_created',
       description: `Conversation created via ${validatedData.channel}`,
-      actor_type: 'system',
+      actor_type: 'employee',
     })
 
     return NextResponse.json({ success: true, data: conversation }, { status: 201 })

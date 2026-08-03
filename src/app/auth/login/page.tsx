@@ -1,9 +1,7 @@
 'use client'
 
 import { Suspense, useState } from 'react'
-import { supabase } from '@/lib/supabase/client'
 import { useRouter, useSearchParams } from 'next/navigation'
-import Link from 'next/link'
 import { logger } from '@/lib/utils/logger'
 import { safeNextPath } from '@/lib/auth'
 
@@ -15,6 +13,7 @@ function LoginForm() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const destination = safeNextPath(searchParams.get('next'))
+  const accessError = searchParams.get('error')
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -25,20 +24,22 @@ function LoginForm() {
     logger.debug('Login attempt started', { requestId, email })
 
     try {
-      const { data, error } = await supabase.auth.signInWithPassword({
-        email,
-        password,
+      const response = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ email, password }),
       })
+      const result = await response.json().catch(() => null)
 
-      if (error) {
-        logger.warn('Login failed', { requestId, email, error: error.message })
-        setError(error.message)
-      } else if (data.session) {
+      if (!response.ok || !result?.success) {
+        const message = result?.error || 'Sign in could not be completed.'
+        logger.warn('Login failed', { requestId, email, error: message })
+        setError(message)
+      } else {
         logger.info('Login successful', { requestId, email })
         router.replace(destination)
         router.refresh()
-      } else {
-        setError('Sign in could not be completed. Please try again.')
       }
     } catch (err) {
       logger.error('Login unexpected error', err, { requestId, email })
@@ -61,9 +62,9 @@ function LoginForm() {
         </div>
         
         <form className="mt-8 space-y-6" onSubmit={handleLogin}>
-          {error && (
+          {(error || accessError) && (
             <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
-              {error}
+              {error || accessError}
             </div>
           )}
           
@@ -103,11 +104,7 @@ function LoginForm() {
             {loading ? 'Signing in...' : 'Sign in'}
           </button>
 
-          <div className="text-center">
-            <Link href="/auth/signup" className="text-sm text-primary-600 hover:text-primary-500">
-              Don&apos;t have an account? Sign up
-            </Link>
-          </div>
+          <p className="text-center text-sm text-gray-500">Access is available by employee invitation only.</p>
         </form>
       </div>
     </div>

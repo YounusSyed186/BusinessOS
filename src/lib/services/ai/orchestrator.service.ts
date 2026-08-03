@@ -23,7 +23,6 @@ const aiResponseSchema = z.object({
 export interface AIContext {
   conversationId: string
   customerId: string
-  userId: string
   messages: Array<{ role: string; content: string }>
   businessSettings?: Record<string, any> | null
   businessProfile?: Record<string, any> | null
@@ -39,16 +38,29 @@ export class AIOrchestrator {
   }
 
   async processMessage(context: AIContext, message: string): Promise<AIResponse> {
+    const startedAt = Date.now()
     const aiService = this.aiService || new AIService()
-    const knowledge = await this.searchContext(context.userId, message)
+    const retrievalStartedAt = Date.now()
+    const knowledge = await this.searchContext(message)
+    logger.ai('Knowledge retrieval completed', {
+      conversationId: context.conversationId,
+      durationMs: Date.now() - retrievalStartedAt,
+      contextLength: knowledge.length,
+    })
     const systemPrompt = aiService.buildSystemPrompt(
       context.businessSettings || {},
       context.businessProfile || {}
     )
+    const generationStartedAt = Date.now()
     const response = await this.withTimeout(
       aiService.generateResponse(systemPrompt, message, context.messages, knowledge),
       20_000
     )
+    logger.ai('AI generation completed', {
+      conversationId: context.conversationId,
+      durationMs: Date.now() - generationStartedAt,
+      totalDurationMs: Date.now() - startedAt,
+    })
     const parsed = aiResponseSchema.safeParse(response)
     if (!parsed.success) {
       logger.warn('AI provider returned an invalid response', {
@@ -69,7 +81,6 @@ export class AIOrchestrator {
   }
 
   async processDocument(
-    userId: string,
     documentId: string,
     sourceType: string,
     sourceUrl?: string,
@@ -83,7 +94,6 @@ export class AIOrchestrator {
       const embeddings = await this.embeddingService.generateEmbeddings(chunks.map(chunk => chunk.content))
       const rows = chunks.map((chunk, index) => ({
         document_id: documentId,
-        user_id: userId,
         content: chunk.content,
         embedding: embeddings[index].embedding,
         metadata: processed.metadata,
@@ -97,7 +107,7 @@ export class AIOrchestrator {
         status: 'completed',
         error_message: null,
         updated_at: new Date().toISOString(),
-      }).eq('id', documentId).eq('user_id', userId)
+      }).eq('id', documentId)
       if (completionError) {
         throw new Error(errorMessage('Failed to mark knowledge document completed', completionError), { cause: completionError })
       }
@@ -107,16 +117,16 @@ export class AIOrchestrator {
         status: 'failed',
         error_message: normalizedError.message.slice(0, 500),
         updated_at: new Date().toISOString(),
-      }).eq('id', documentId).eq('user_id', userId)
+      }).eq('id', documentId)
       if (failureUpdateError) {
         normalizedError.failureStatusUpdate = normalizeError(failureUpdateError)
       }
-      logger.error('Knowledge document processing failed', normalizedError, { documentId, userId })
+      logger.error('Knowledge document processing failed', normalizedError, { documentId })
       throw new Error(normalizedError.message || 'Knowledge document processing failed', { cause: error })
     }
   }
 
-  private async searchContext(userId: string, query: string): Promise<string> {
+  private async searchContext(query: string): Promise<string> {
     try {
       const supabase = await createServiceSupabaseClient()
       const embedding = await this.embeddingService.generateEmbedding(query)
@@ -124,13 +134,11 @@ export class AIOrchestrator {
         query_embedding: embedding,
         match_threshold: 0.65,
         match_count: 5,
-        match_user_id: userId,
       })
       if (error) throw error
       return (data || []).map((item: { content: string }) => item.content).join('\n\n')
     } catch (error) {
       logger.warn('Knowledge lookup unavailable; refusing ungrounded generation', {
-        userId,
         error: normalizeError(error),
       })
       throw new Error('Knowledge retrieval is unavailable')

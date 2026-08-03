@@ -1,6 +1,12 @@
 import { Twilio } from 'twilio'
 import { IWhatsAppProvider, WhatsAppMessage, WebhookVerification, IncomingMessage } from './provider.interface'
 
+export function normalizeWhatsAppAddress(value: string): string {
+  const address = value.trim()
+  if (!address) return address
+  return address.toLowerCase().startsWith('whatsapp:') ? `whatsapp:${address.slice(address.indexOf(':') + 1)}` : `whatsapp:${address}`
+}
+
 export class TwilioWhatsAppProvider implements IWhatsAppProvider {
   private client?: Twilio
   private whatsappNumber: string
@@ -11,7 +17,7 @@ export class TwilioWhatsAppProvider implements IWhatsAppProvider {
     const whatsappNumber = config?.whatsapp_number || process.env.TWILIO_WHATSAPP_NUMBER
 
     if (accountSid && authToken) this.client = new Twilio(accountSid, authToken)
-    this.whatsappNumber = whatsappNumber || ''
+    this.whatsappNumber = whatsappNumber ? normalizeWhatsAppAddress(whatsappNumber) : ''
   }
 
   getProviderName(): 'twilio' {
@@ -26,7 +32,7 @@ export class TwilioWhatsAppProvider implements IWhatsAppProvider {
       if (!this.client || !this.whatsappNumber) return { success: false, error: 'Twilio credentials are not configured' }
       const response = await this.client.messages.create({
         from: this.whatsappNumber,
-        to: message.to,
+        to: normalizeWhatsAppAddress(message.to),
         body: message.content,
         ...(message.messageType !== 'text' && message.mediaUrl && {
           mediaUrl: [message.mediaUrl],
@@ -41,7 +47,7 @@ export class TwilioWhatsAppProvider implements IWhatsAppProvider {
       console.error('Error sending Twilio WhatsApp message:', error)
       return {
         success: false,
-        error: error.message,
+        error: [error.code, error.message].filter(Boolean).join(': ') || 'Twilio delivery failed',
       }
     }
   }

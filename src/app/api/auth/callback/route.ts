@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { createServerSupabaseClient } from '@/lib/supabase/server'
+import { createServerSupabaseClient, createServiceSupabaseClient } from '@/lib/supabase/server'
 import { logger } from '@/lib/utils/logger'
 import { safeNextPath } from '@/lib/auth'
 
@@ -26,6 +26,26 @@ export async function GET(request: Request) {
       }
 
       if (data?.session) {
+        const service = await createServiceSupabaseClient()
+        const { data: employee } = await service
+          .from('employees')
+          .select('id,status')
+          .eq('user_id', data.session.user.id)
+          .maybeSingle()
+        if (!employee || employee.status === 'disabled') {
+          await supabase.auth.signOut()
+          return NextResponse.redirect(new URL('/auth/login?error=Your employee invitation is not active', requestUrl.origin))
+        }
+        if (employee.status === 'invited') {
+          const { error: activationError } = await service
+            .from('employees')
+            .update({ status: 'active', last_seen_at: new Date().toISOString() })
+            .eq('id', employee.id)
+          if (activationError) {
+            await supabase.auth.signOut()
+            return NextResponse.redirect(new URL('/auth/login?error=Employee activation failed', requestUrl.origin))
+          }
+        }
         logger.info('Auth callback: session created successfully', { 
           requestId, 
           userId: data.session.user.id,

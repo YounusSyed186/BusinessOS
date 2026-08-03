@@ -16,16 +16,21 @@ const navigation = [
   { label: 'Leads', href: '/dashboard/leads', icon: Target },
   { label: 'Appointments', href: '/dashboard/appointments', icon: CalendarDays },
   { label: 'Knowledge', href: '/dashboard/knowledge', icon: BookOpen },
-  { label: 'Integrations', href: '/dashboard/integrations', icon: PlugZap },
-  { label: 'Settings', href: '/dashboard/settings', icon: Settings },
+  { label: 'Employees', href: '/dashboard/employees', icon: Users, adminOnly: true },
+  { label: 'Integrations', href: '/dashboard/integrations', icon: PlugZap, adminOnly: true },
+  { label: 'Settings', href: '/dashboard/settings', icon: Settings, adminOnly: true },
 ]
 
-export function AppShell({ userEmail, children }: { userEmail: string; children: React.ReactNode }) {
+export function AppShell({ userEmail, role, children }: { userEmail: string; role: 'admin' | 'staff'; children: React.ReactNode }) {
   const pathname = usePathname()
   const router = useRouter()
   const [mobileOpen, setMobileOpen] = useState(false)
   const [commandOpen, setCommandOpen] = useState(false)
   const [query, setQuery] = useState('')
+  const availableNavigation = useMemo(
+    () => navigation.filter(item => !item.adminOnly || role === 'admin'),
+    [role]
+  )
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -39,7 +44,7 @@ export function AppShell({ userEmail, children }: { userEmail: string; children:
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  const results = useMemo(() => navigation.filter(item => item.label.toLowerCase().includes(query.toLowerCase())), [query])
+  const results = useMemo(() => availableNavigation.filter(item => item.label.toLowerCase().includes(query.toLowerCase())), [availableNavigation, query])
   const initials = userEmail.slice(0, 2).toUpperCase()
 
   return <div className="min-h-screen bg-[var(--background)] text-[var(--foreground)]">
@@ -53,7 +58,7 @@ export function AppShell({ userEmail, children }: { userEmail: string; children:
           <ChevronDown className="h-4 w-4 text-[var(--text-muted)]" />
         </button>
       </div>
-      <Nav pathname={pathname} onNavigate={() => undefined} />
+      <Nav items={availableNavigation} pathname={pathname} onNavigate={() => undefined} />
       <div className="m-3 mt-auto rounded-2xl bg-[linear-gradient(145deg,#172554,#312e81)] p-4 text-white shadow-lg">
         <div className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-indigo-200"><Sparkles className="h-4 w-4" /> AI workspace</div>
         <p className="text-sm font-semibold">Your assistant is ready</p>
@@ -61,7 +66,7 @@ export function AppShell({ userEmail, children }: { userEmail: string; children:
       </div>
     </aside>
 
-    {mobileOpen && <div className="fixed inset-0 z-50 lg:hidden"><button aria-label="Close menu" className="absolute inset-0 bg-slate-950/50 backdrop-blur-sm" onClick={() => setMobileOpen(false)} /><aside className="relative flex h-full w-[min(86vw,20rem)] flex-col bg-[var(--surface)] shadow-2xl"><div className="flex items-center justify-between"><Brand /><button aria-label="Close menu" className="mr-4 rounded-lg p-2 hover:bg-[var(--muted)]" onClick={() => setMobileOpen(false)}><X /></button></div><Nav pathname={pathname} onNavigate={() => setMobileOpen(false)} /></aside></div>}
+    {mobileOpen && <div className="fixed inset-0 z-50 lg:hidden"><button aria-label="Close menu" className="absolute inset-0 bg-slate-950/50 backdrop-blur-sm" onClick={() => setMobileOpen(false)} /><aside className="relative flex h-full w-[min(86vw,20rem)] flex-col bg-[var(--surface)] shadow-2xl"><div className="flex items-center justify-between"><Brand /><button aria-label="Close menu" className="mr-4 rounded-lg p-2 hover:bg-[var(--muted)]" onClick={() => setMobileOpen(false)}><X /></button></div><Nav items={availableNavigation} pathname={pathname} onNavigate={() => setMobileOpen(false)} /></aside></div>}
 
     <div className="lg:pl-64">
       <header className="sticky top-0 z-30 flex h-16 items-center gap-3 border-b border-[var(--border)] bg-[color:var(--surface)/.92] px-4 backdrop-blur-xl sm:px-6">
@@ -85,7 +90,7 @@ export function AppShell({ userEmail, children }: { userEmail: string; children:
     </div>
 
     <nav aria-label="Mobile navigation" className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-[var(--border)] bg-[var(--surface)] px-2 pb-[env(safe-area-inset-bottom)] lg:hidden">
-      {navigation.slice(0, 5).map(({ label, href, icon: Icon }) => <Link key={href} href={href} className={`flex min-h-16 flex-col items-center justify-center gap-1 text-[10px] font-medium ${isActive(pathname, href) ? 'text-[var(--primary)]' : 'text-[var(--text-muted)]'}`}><Icon className="h-5 w-5" /><span>{label}</span></Link>)}
+      {availableNavigation.slice(0, 5).map(({ label, href, icon: Icon }) => <Link key={href} href={href} className={`flex min-h-16 flex-col items-center justify-center gap-1 text-[10px] font-medium ${isActive(pathname, href) ? 'text-[var(--primary)]' : 'text-[var(--text-muted)]'}`}><Icon className="h-5 w-5" /><span>{label}</span></Link>)}
     </nav>
     <button aria-label="Open AI assistant" className="fixed bottom-20 right-4 z-30 grid h-12 w-12 place-items-center rounded-2xl bg-[var(--ai)] text-white shadow-xl lg:bottom-6" onClick={() => setCommandOpen(true)}><Bot /></button>
 
@@ -95,6 +100,6 @@ export function AppShell({ userEmail, children }: { userEmail: string; children:
 
 function Brand() { return <Link href="/dashboard" className="flex h-16 items-center gap-3 px-5"><span className="grid h-9 w-9 place-items-center rounded-xl bg-[linear-gradient(145deg,var(--primary),var(--ai))] text-white shadow-md"><Zap className="h-5 w-5" /></span><span><strong className="block text-[15px] tracking-tight">BusinessOS</strong><span className="block text-[10px] font-semibold uppercase tracking-[.18em] text-[var(--text-muted)]">AI command center</span></span></Link> }
 
-function Nav({ pathname, onNavigate }: { pathname: string; onNavigate: () => void }) { return <nav aria-label="Primary" className="mt-4 flex-1 space-y-1 overflow-y-auto px-3">{navigation.map(({ label, href, icon: Icon }) => <Link onClick={onNavigate} key={href} href={href} className={`group flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${isActive(pathname, href) ? 'bg-[var(--primary-soft)] text-[var(--primary-strong)]' : 'text-[var(--text-muted)] hover:bg-[var(--muted)] hover:text-[var(--foreground)]'}`}><Icon className="h-[18px] w-[18px]" /><span>{label}</span>{label === 'Inbox' && <span className="ml-auto rounded-full bg-[var(--primary)] px-2 py-0.5 text-[10px] text-white">Live</span>}</Link>)}</nav> }
+function Nav({ items, pathname, onNavigate }: { items: typeof navigation; pathname: string; onNavigate: () => void }) { return <nav aria-label="Primary" className="mt-4 flex-1 space-y-1 overflow-y-auto px-3">{items.map(({ label, href, icon: Icon }) => <Link onClick={onNavigate} key={href} href={href} className={`group flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${isActive(pathname, href) ? 'bg-[var(--primary-soft)] text-[var(--primary-strong)]' : 'text-[var(--text-muted)] hover:bg-[var(--muted)] hover:text-[var(--foreground)]'}`}><Icon className="h-[18px] w-[18px]" /><span>{label}</span>{label === 'Inbox' && <span className="ml-auto rounded-full bg-[var(--primary)] px-2 py-0.5 text-[10px] text-white">Live</span>}</Link>)}</nav> }
 
 function isActive(pathname: string, href: string) { return href === '/dashboard' ? pathname === href : pathname.startsWith(href) }

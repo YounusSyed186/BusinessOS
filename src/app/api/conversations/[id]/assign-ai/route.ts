@@ -18,7 +18,6 @@ export async function POST(
       .from('conversations')
       .select('id, handling_mode')
       .eq('id', params.id)
-      .eq('user_id', user.id)
       .single()
 
     if (convError || !conversation) {
@@ -30,6 +29,8 @@ export async function POST(
       .from('conversations')
       .update({
         handling_mode: 'ai',
+        human_takeover_until: null,
+        updated_by: user.id,
         updated_at: new Date().toISOString(),
       })
       .eq('id', params.id)
@@ -43,7 +44,7 @@ export async function POST(
     // Log activity
     await supabase.from('conversation_activity').insert({
       conversation_id: params.id,
-      user_id: user.id,
+      actor_user_id: user.id,
       activity_type: 'assigned_to_ai',
       description: 'Conversation assigned back to AI',
       actor_type: 'human',

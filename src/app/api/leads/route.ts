@@ -27,7 +27,6 @@ export async function GET(request: Request) {
         customer:customers(*),
         conversation:conversations(*)
       `, { count: 'exact' })
-      .eq('user_id', user.id)
       .order('created_at', { ascending: false })
       .range(from, to)
 
@@ -65,12 +64,11 @@ export async function POST(request: Request) {
     const body = await request.json()
     const validatedData = createLeadSchema.parse(body)
 
-    // Verify customer and conversation belong to user
+    // Verify the shared customer and conversation exist.
     const { data: customer, error: customerError } = await supabase
       .from('customers')
       .select('id')
       .eq('id', validatedData.customer_id)
-      .eq('user_id', user.id)
       .single()
 
     if (customerError || !customer) {
@@ -81,7 +79,6 @@ export async function POST(request: Request) {
       .from('conversations')
       .select('id')
       .eq('id', validatedData.conversation_id)
-      .eq('user_id', user.id)
       .single()
 
     if (convError || !conversation) {
@@ -91,7 +88,8 @@ export async function POST(request: Request) {
     const { data: lead, error } = await supabase
       .from('leads')
       .insert({
-        user_id: user.id,
+        created_by: user.id,
+        updated_by: user.id,
         ...validatedData,
         source: 'whatsapp',
       })
@@ -105,10 +103,10 @@ export async function POST(request: Request) {
     // Log activity
     await supabase.from('conversation_activity').insert({
       conversation_id: validatedData.conversation_id,
-      user_id: user.id,
+      actor_user_id: user.id,
       activity_type: 'lead_created',
       description: 'Lead created',
-      actor_type: 'system',
+      actor_type: 'employee',
     })
 
     return NextResponse.json({ success: true, data: lead }, { status: 201 })

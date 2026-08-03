@@ -27,6 +27,15 @@ describe('request validation', () => {
     expect(paginationSchema.parse({ page: '2', limit: '25' })).toEqual({ page: 2, limit: 25 })
     expect(() => paginationSchema.parse({ limit: '101' })).toThrow()
     expect(() => updateProfileSchema.parse({ business_name: '', timezone: 'UTC' })).toThrow()
+    expect(updateProfileSchema.parse({
+      business_name: 'DigiFlash',
+      timezone: 'UTC',
+      business_email: null,
+      business_phone: null,
+      website: null,
+      business_address: null,
+      business_description: null,
+    })).toBeTruthy()
   })
 
   it('requires the appropriate knowledge source input', () => {

@@ -60,12 +60,12 @@ export async function POST(request: Request) {
     const service = await createServiceSupabaseClient()
     const { data: integration } = await service
       .from('integrations')
-      .select('user_id, config')
+      .select('config')
       .eq('provider', 'meta')
       .eq('is_enabled', true)
       .contains('config', { phone_number_id: message.to })
       .maybeSingle()
-    if (!integration?.user_id) {
+    if (!integration) {
       logger.error('No enabled Meta integration matches the receiving number', undefined, { requestId })
       return NextResponse.json({ success: false, error: 'Integration not configured' }, { status: 503 })
     }
@@ -77,7 +77,7 @@ export async function POST(request: Request) {
     })
 
     // Process the message
-    await new ConversationService(new MetaWhatsAppProvider(integration.config)).processIncomingMessage(message, integration.user_id)
+    await new ConversationService(new MetaWhatsAppProvider(integration.config)).processIncomingMessage(message)
 
     logger.webhook('Message processed successfully', 'meta', { requestId, messageId: message.externalId })
     return NextResponse.json({ status: 'ok' })

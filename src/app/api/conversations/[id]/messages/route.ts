@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { createServerSupabaseClient } from '@/lib/supabase/server'
+import { createServerSupabaseClient, createServiceSupabaseClient } from '@/lib/supabase/server'
 import { sendMessageSchema } from '@/lib/utils/validation'
 import { WhatsAppProviderFactory } from '@/lib/services/whatsapp/provider.factory'
 import { ConversationService } from '@/lib/services/conversation.service'
@@ -21,7 +21,6 @@ export async function GET(
       .from('conversations')
       .select('id')
       .eq('id', params.id)
-      .eq('user_id', user.id)
       .single()
 
     if (convError || !conversation) {
@@ -74,7 +73,6 @@ export async function POST(
       .from('conversations')
       .select('id, customer_id, handling_mode, provider')
       .eq('id', params.id)
-      .eq('user_id', user.id)
       .single()
 
     if (convError || !conversation) {
@@ -84,10 +82,10 @@ export async function POST(
     const body = await request.json()
     const validatedData = sendMessageSchema.parse(body)
 
-    const { data: integration } = await supabase
+    const service = await createServiceSupabaseClient()
+    const { data: integration } = await service
       .from('integrations')
       .select('provider, config, is_enabled, is_connected')
-      .eq('user_id', user.id)
       .eq('provider', conversation.provider || 'meta')
       .eq('is_enabled', true)
       .maybeSingle()

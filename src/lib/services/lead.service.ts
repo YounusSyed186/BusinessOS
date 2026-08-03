@@ -1,4 +1,4 @@
-import { createServerSupabaseClient } from '@/lib/supabase/server'
+import { createServiceSupabaseClient } from '@/lib/supabase/server'
 
 export interface LeadData {
   customerId: string
@@ -14,8 +14,8 @@ export class LeadService {
   /**
    * Create a new lead
    */
-  async createLead(userId: string, leadData: LeadData): Promise<any> {
-    const supabase = await createServerSupabaseClient()
+  async createLead(userId: string | undefined, leadData: LeadData): Promise<any> {
+    const supabase = await createServiceSupabaseClient()
 
     // Calculate lead score if not provided
     const score = leadData.score || this.calculateLeadScore(leadData)
@@ -23,7 +23,8 @@ export class LeadService {
     const { data: lead, error } = await supabase
       .from('leads')
       .insert({
-        user_id: userId,
+        created_by: userId || null,
+        updated_by: userId || null,
         customer_id: leadData.customerId,
         conversation_id: leadData.conversationId,
         status: 'new',
@@ -53,7 +54,7 @@ export class LeadService {
     // Log activity
     await supabase.from('conversation_activity').insert({
       conversation_id: leadData.conversationId,
-      user_id: userId,
+      actor_user_id: userId || null,
       activity_type: 'lead_created',
       description: 'New lead created',
       actor_type: 'system',
@@ -66,16 +67,16 @@ export class LeadService {
    * Update lead
    */
   async updateLead(userId: string, leadId: string, updates: any): Promise<any> {
-    const supabase = await createServerSupabaseClient()
+    const supabase = await createServiceSupabaseClient()
 
     const { data: lead, error } = await supabase
       .from('leads')
       .update({
         ...updates,
+        updated_by: userId,
         updated_at: new Date().toISOString(),
       })
       .eq('id', leadId)
-      .eq('user_id', userId)
       .select()
       .single()
 
@@ -86,7 +87,7 @@ export class LeadService {
     // Log activity
     await supabase.from('conversation_activity').insert({
       conversation_id: lead.conversation_id,
-      user_id: userId,
+      actor_user_id: userId,
       activity_type: 'lead_updated',
       description: `Lead updated: ${updates.status || 'modified'}`,
       actor_type: 'human',
@@ -99,7 +100,7 @@ export class LeadService {
    * Get leads for a user
    */
   async getLeads(userId: string, page: number = 1, limit: number = 20): Promise<any> {
-    const supabase = await createServerSupabaseClient()
+    const supabase = await createServiceSupabaseClient()
     const from = (page - 1) * limit
     const to = from + limit - 1
 
@@ -110,7 +111,6 @@ export class LeadService {
         customer:customers(*),
         conversation:conversations(*)
       `, { count: 'exact' })
-      .eq('user_id', userId)
       .order('created_at', { ascending: false })
       .range(from, to)
 
@@ -133,7 +133,7 @@ export class LeadService {
    * Get lead by ID
    */
   async getLead(userId: string, leadId: string): Promise<any> {
-    const supabase = await createServerSupabaseClient()
+    const supabase = await createServiceSupabaseClient()
 
     const { data: lead, error } = await supabase
       .from('leads')
@@ -143,7 +143,6 @@ export class LeadService {
         conversation:conversations(*)
       `)
       .eq('id', leadId)
-      .eq('user_id', userId)
       .single()
 
     if (error) {
@@ -157,13 +156,12 @@ export class LeadService {
    * Delete lead
    */
   async deleteLead(userId: string, leadId: string): Promise<void> {
-    const supabase = await createServerSupabaseClient()
+    const supabase = await createServiceSupabaseClient()
 
     const { error } = await supabase
       .from('leads')
       .delete()
       .eq('id', leadId)
-      .eq('user_id', userId)
 
     if (error) {
       throw new Error(`Failed to delete lead: ${error.message}`)

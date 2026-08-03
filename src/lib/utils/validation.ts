@@ -3,11 +3,11 @@ import { z } from 'zod'
 // Profile validation
 export const updateProfileSchema = z.object({
   business_name: z.string().min(1, 'Business name is required').max(255),
-  business_description: z.string().max(1000).optional(),
-  business_phone: z.string().max(50).optional(),
-  business_email: z.string().email('Invalid email').optional().or(z.literal('')),
-  business_address: z.string().max(500).optional(),
-  website: z.string().url('Invalid URL').optional().or(z.literal('')),
+  business_description: z.string().max(1000).nullable().optional(),
+  business_phone: z.string().max(50).nullable().optional(),
+  business_email: z.union([z.string().email('Invalid email'), z.literal(''), z.null()]).optional(),
+  business_address: z.string().max(500).nullable().optional(),
+  website: z.union([z.string().url('Invalid URL'), z.literal(''), z.null()]).optional(),
   timezone: z.string().max(100),
 })
 
@@ -130,7 +130,10 @@ export const metaIntegrationConfigSchema = z.object({
 export const twilioIntegrationConfigSchema = z.object({
   account_sid: z.string().min(1, 'Account SID is required'),
   auth_token: z.string().min(1, 'Auth token is required'),
-  whatsapp_number: z.string().min(1, 'WhatsApp number is required'),
+  whatsapp_number: z.string().min(1, 'WhatsApp number is required').transform(value => {
+    const number = value.trim()
+    return number.toLowerCase().startsWith('whatsapp:') ? `whatsapp:${number.slice(number.indexOf(':') + 1)}` : `whatsapp:${number}`
+  }),
 })
 
 // Pagination validation

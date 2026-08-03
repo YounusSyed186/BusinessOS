@@ -24,7 +24,8 @@ export class KnowledgeService {
     const { data: document, error } = await supabase
       .from('knowledge_documents')
       .insert({
-        user_id: userId,
+        created_by: userId,
+        updated_by: userId,
         title,
         source_type: sourceType,
         source_url: sourceUrl || null,
@@ -62,7 +63,6 @@ export class KnowledgeService {
       }
 
       await this.orchestrator.processDocument(
-        userId,
         documentId,
         sourceType,
         sourceUrl,
@@ -85,7 +85,6 @@ export class KnowledgeService {
     const { data: documents, error, count } = await supabase
       .from('knowledge_documents')
       .select('*', { count: 'exact' })
-      .eq('user_id', userId)
       .order('created_at', { ascending: false })
       .range(from, to)
 
@@ -114,7 +113,6 @@ export class KnowledgeService {
       .from('knowledge_documents')
       .select('*')
       .eq('id', documentId)
-      .eq('user_id', userId)
       .single()
 
     if (error) {
@@ -134,7 +132,6 @@ export class KnowledgeService {
       .from('knowledge_documents')
       .delete()
       .eq('id', documentId)
-      .eq('user_id', userId)
 
     if (error) {
       throw new Error(`Failed to delete document: ${error.message}`)
@@ -155,7 +152,6 @@ export class KnowledgeService {
       query_embedding: queryEmbedding,
       match_threshold: matchThreshold,
       match_count: matchCount,
-      match_user_id: userId,
     })
 
     if (error) {
@@ -178,7 +174,6 @@ export class KnowledgeService {
       .from('knowledge_chunks')
       .select('*')
       .eq('document_id', documentId)
-      .eq('user_id', userId)
       .order('chunk_index', { ascending: true })
 
     if (error) {

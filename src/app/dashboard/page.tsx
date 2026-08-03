@@ -9,10 +9,10 @@ export default async function DashboardPage() {
   if (authError || !user) redirect('/auth/login')
 
   const [{ data: profile }, { data: settings }, ...stats] = await Promise.all([
-    supabase.from('profiles').select('*').eq('user_id', user.id).maybeSingle(),
-    supabase.from('business_settings').select('ai_enabled, ai_name').eq('user_id', user.id).maybeSingle(),
+    supabase.from('profiles').select('*').maybeSingle(),
+    supabase.from('business_settings').select('ai_enabled, ai_name').maybeSingle(),
     ...['conversations', 'customers', 'leads', 'appointments', 'knowledge_documents'].map(table =>
-      supabase.from(table).select('*', { count: 'exact', head: true }).eq('user_id', user.id)
+      supabase.from(table).select('*', { count: 'exact', head: true })
     ),
   ])
   if (stats.some(result => result.error)) throw new Error('Dashboard statistics are unavailable')

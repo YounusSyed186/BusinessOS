@@ -5,8 +5,25 @@ import { logger } from '@/lib/utils/logger'
 import { validateRequest } from 'twilio'
 import { createServiceSupabaseClient } from '@/lib/supabase/server'
 
+function getPublicRequestUrl(request: Request): string {
+  const internalUrl = new URL(request.url)
+  const forwardedHost = request.headers.get('x-forwarded-host')?.split(',')[0]?.trim()
+  const forwardedProto = request.headers.get('x-forwarded-proto')?.split(',')[0]?.trim()
+
+  if (!forwardedHost) return request.url
+
+  const protocol = forwardedProto || internalUrl.protocol.replace(':', '')
+  return `${protocol}://${forwardedHost}${internalUrl.pathname}${internalUrl.search}`
+}
+
+function normalizeWhatsAppNumber(value: unknown): string {
+  const number = String(value || '').trim().toLowerCase()
+  return number.startsWith('whatsapp:') ? number : `whatsapp:${number}`
+}
+
 export async function POST(request: Request) {
   const requestId = Math.random().toString(36).substring(7)
+  const startedAt = Date.now()
   
   try {
     logger.webhook('Twilio WhatsApp webhook received', 'twilio', { requestId })
@@ -20,7 +37,8 @@ export async function POST(request: Request) {
     })
     const signature = request.headers.get('x-twilio-signature') || ''
     const authToken = process.env.TWILIO_AUTH_TOKEN || ''
-    if (!authToken || !validateRequest(authToken, signature, request.url, payload)) {
+    const publicRequestUrl = getPublicRequestUrl(request)
+    if (!authToken || !validateRequest(authToken, signature, publicRequestUrl, payload)) {
       logger.warn('Rejected Twilio webhook with invalid signature', { requestId })
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 })
     }
@@ -35,17 +53,21 @@ export async function POST(request: Request) {
     }
 
     const service = await createServiceSupabaseClient()
-    const { data: integration } = await service
+    const integrationStartedAt = Date.now()
+    const { data: integrations } = await service
       .from('integrations')
-      .select('user_id, config')
+      .select('config')
       .eq('provider', 'twilio')
       .eq('is_enabled', true)
-      .contains('config', { whatsapp_number: message.to })
-      .maybeSingle()
-    if (!integration?.user_id) {
+      .contains('config', { account_sid: payload.AccountSid })
+    const integration = integrations?.find(candidate =>
+      normalizeWhatsAppNumber(candidate.config?.whatsapp_number) === normalizeWhatsAppNumber(message.to)
+    )
+    if (!integration) {
       logger.error('No enabled Twilio integration matches the receiving number', undefined, { requestId })
       return NextResponse.json({ success: false, error: 'Integration not configured' }, { status: 503 })
     }
+    logger.debug('Twilio integration resolved', { requestId, durationMs: Date.now() - integrationStartedAt })
 
     logger.webhook('Processing incoming message', 'twilio', { 
       requestId, 
@@ -54,15 +76,17 @@ export async function POST(request: Request) {
     })
 
     // Process the message
-    await new ConversationService(new TwilioWhatsAppProvider(integration.config)).processIncomingMessage(message, integration.user_id)
+    await new ConversationService(new TwilioWhatsAppProvider(integration.config)).processIncomingMessage(message)
 
-    logger.webhook('Message processed successfully', 'twilio', { requestId, messageId: message.externalId })
+    logger.webhook('Message processed successfully', 'twilio', {
+      requestId,
+      messageId: message.externalId,
+      durationMs: Date.now() - startedAt,
+    })
 
     // Return empty TwiML response
     const twiml = `<?xml version="1.0" encoding="UTF-8"?>
-<Response>
-  <Message></Message>
-</Response>`
+<Response></Response>`
 
     return new NextResponse(twiml, {
       status: 200,

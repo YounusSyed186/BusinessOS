@@ -14,5 +14,14 @@ export default async function DashboardLayout({
     redirect('/auth/login')
   }
 
-  return <AppShell userEmail={user.email || 'Account'}>{children}</AppShell>
+  const { data: employee } = await supabase
+    .from('employees')
+    .select('role, status')
+    .eq('user_id', user.id)
+    .maybeSingle()
+  if (!employee || employee.status !== 'active') {
+    redirect('/auth/login?error=Your employee access is not active')
+  }
+
+  return <AppShell userEmail={user.email || 'Account'} role={employee.role}>{children}</AppShell>
 }

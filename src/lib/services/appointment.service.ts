@@ -1,4 +1,4 @@
-import { createServerSupabaseClient } from '@/lib/supabase/server'
+import { createServiceSupabaseClient } from '@/lib/supabase/server'
 
 export interface AppointmentData {
   customerId: string
@@ -14,8 +14,8 @@ export class AppointmentService {
   /**
    * Create a new appointment
    */
-  async createAppointment(userId: string, appointmentData: AppointmentData): Promise<any> {
-    const supabase = await createServerSupabaseClient()
+  async createAppointment(userId: string | undefined, appointmentData: AppointmentData): Promise<any> {
+    const supabase = await createServiceSupabaseClient()
 
     // Check for double booking
     const hasConflict = await this.checkAvailability(
@@ -32,7 +32,8 @@ export class AppointmentService {
     const { data: appointment, error } = await supabase
       .from('appointments')
       .insert({
-        user_id: userId,
+        created_by: userId || null,
+        updated_by: userId || null,
         customer_id: appointmentData.customerId,
         conversation_id: appointmentData.conversationId,
         title: appointmentData.title,
@@ -52,7 +53,7 @@ export class AppointmentService {
     // Log activity
     await supabase.from('conversation_activity').insert({
       conversation_id: appointmentData.conversationId,
-      user_id: userId,
+      actor_user_id: userId || null,
       activity_type: 'appointment_created',
       description: `Appointment created: ${appointmentData.title}`,
       actor_type: 'system',
@@ -65,7 +66,7 @@ export class AppointmentService {
    * Update appointment
    */
   async updateAppointment(userId: string, appointmentId: string, updates: any): Promise<any> {
-    const supabase = await createServerSupabaseClient()
+    const supabase = await createServiceSupabaseClient()
 
     // If updating date/time, check for conflicts
     if (updates.appointment_date || updates.start_time || updates.end_time) {
@@ -100,10 +101,10 @@ export class AppointmentService {
       .from('appointments')
       .update({
         ...updates,
+        updated_by: userId,
         updated_at: new Date().toISOString(),
       })
       .eq('id', appointmentId)
-      .eq('user_id', userId)
       .select()
       .single()
 
@@ -114,7 +115,7 @@ export class AppointmentService {
     // Log activity
     await supabase.from('conversation_activity').insert({
       conversation_id: appointment.conversation_id,
-      user_id: userId,
+      actor_user_id: userId,
       activity_type: 'appointment_updated',
       description: `Appointment updated: ${appointment.title}`,
       actor_type: 'human',
@@ -127,7 +128,7 @@ export class AppointmentService {
    * Get appointments for a user
    */
   async getAppointments(userId: string, page: number = 1, limit: number = 20): Promise<any> {
-    const supabase = await createServerSupabaseClient()
+    const supabase = await createServiceSupabaseClient()
     const from = (page - 1) * limit
     const to = from + limit - 1
 
@@ -138,7 +139,6 @@ export class AppointmentService {
         customer:customers(*),
         conversation:conversations(*)
       `, { count: 'exact' })
-      .eq('user_id', userId)
       .order('appointment_date', { ascending: false })
       .order('start_time', { ascending: false })
       .range(from, to)
@@ -162,7 +162,7 @@ export class AppointmentService {
    * Get appointment by ID
    */
   async getAppointment(userId: string, appointmentId: string): Promise<any> {
-    const supabase = await createServerSupabaseClient()
+    const supabase = await createServiceSupabaseClient()
 
     const { data: appointment, error } = await supabase
       .from('appointments')
@@ -172,7 +172,6 @@ export class AppointmentService {
         conversation:conversations(*)
       `)
       .eq('id', appointmentId)
-      .eq('user_id', userId)
       .single()
 
     if (error) {
@@ -186,7 +185,7 @@ export class AppointmentService {
    * Delete appointment
    */
   async deleteAppointment(userId: string, appointmentId: string): Promise<void> {
-    const supabase = await createServerSupabaseClient()
+    const supabase = await createServiceSupabaseClient()
 
     // Get appointment details for logging
     const { data: appointment } = await supabase
@@ -199,7 +198,6 @@ export class AppointmentService {
       .from('appointments')
       .delete()
       .eq('id', appointmentId)
-      .eq('user_id', userId)
 
     if (error) {
       throw new Error(`Failed to delete appointment: ${error.message}`)
@@ -209,7 +207,7 @@ export class AppointmentService {
     if (appointment) {
       await supabase.from('conversation_activity').insert({
         conversation_id: appointment.conversation_id,
-        user_id: userId,
+        actor_user_id: userId,
         activity_type: 'appointment_updated',
         description: `Appointment deleted: ${appointment.title}`,
         actor_type: 'human',
@@ -221,18 +219,17 @@ export class AppointmentService {
    * Check availability for a time slot
    */
   private async checkAvailability(
-    userId: string,
+    userId: string | undefined,
     date: string,
     startTime: string,
     endTime: string,
     excludeAppointmentId?: string
   ): Promise<boolean> {
-    const supabase = await createServerSupabaseClient()
+    const supabase = await createServiceSupabaseClient()
 
     let query = supabase
       .from('appointments')
       .select('id')
-      .eq('user_id', userId)
       .eq('appointment_date', date)
       .eq('status', 'scheduled')
       .or(`and(start_time.lte.${startTime},end_time.gte.${startTime}),and(start_time.lte.${endTime},end_time.gte.${endTime})`)
@@ -250,13 +247,12 @@ export class AppointmentService {
    * Get available time slots for a date
    */
   async getAvailableSlots(userId: string, date: string, durationMinutes: number = 60): Promise<string[]> {
-    const supabase = await createServerSupabaseClient()
+    const supabase = await createServiceSupabaseClient()
 
     // Get business hours config
     const { data: settings } = await supabase
       .from('business_settings')
       .select('business_hours_config')
-      .eq('user_id', userId)
       .single()
 
     // Default business hours: 9 AM to 5 PM
@@ -277,7 +273,6 @@ export class AppointmentService {
     const { data: appointments } = await supabase
       .from('appointments')
       .select('start_time, end_time')
-      .eq('user_id', userId)
       .eq('appointment_date', date)
       .eq('status', 'scheduled')
 

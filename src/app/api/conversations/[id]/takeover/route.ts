@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { createServerSupabaseClient } from '@/lib/supabase/server'
+import { humanTakeoverDeadline } from '@/lib/conversation-handling'
 
 export async function POST(
   request: Request,
@@ -18,7 +19,6 @@ export async function POST(
       .from('conversations')
       .select('id, handling_mode')
       .eq('id', params.id)
-      .eq('user_id', user.id)
       .single()
 
     if (convError || !conversation) {
@@ -30,6 +30,8 @@ export async function POST(
       .from('conversations')
       .update({
         handling_mode: 'human',
+        human_takeover_until: humanTakeoverDeadline(),
+        updated_by: user.id,
         updated_at: new Date().toISOString(),
       })
       .eq('id', params.id)
@@ -43,7 +45,7 @@ export async function POST(
     // Log activity
     await supabase.from('conversation_activity').insert({
       conversation_id: params.id,
-      user_id: user.id,
+      actor_user_id: user.id,
       activity_type: 'human_takeover',
       description: 'Human took over the conversation',
       actor_type: 'human',

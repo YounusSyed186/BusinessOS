@@ -23,7 +23,6 @@ export async function GET(request: Request) {
     const { data: customers, error, count } = await supabase
       .from('customers')
       .select('*', { count: 'exact' })
-      .eq('user_id', user.id)
       .order('created_at', { ascending: false })
       .range(from, to)
 
@@ -64,7 +63,8 @@ export async function POST(request: Request) {
     const { data: customer, error } = await supabase
       .from('customers')
       .insert({
-        user_id: user.id,
+        created_by: user.id,
+        updated_by: user.id,
         ...validatedData,
       })
       .select()

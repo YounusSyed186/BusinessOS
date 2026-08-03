@@ -17,7 +17,6 @@ export async function DELETE(
       .from('integrations')
       .delete()
       .eq('id', params.id)
-      .eq('user_id', user.id)
 
     if (error) {
       return NextResponse.json({ success: false, error: error.message }, { status: 500 })
@@ -50,10 +49,10 @@ export async function PUT(
         is_enabled,
         is_connected,
         config,
+        updated_by: user.id,
         updated_at: new Date().toISOString(),
       })
       .eq('id', params.id)
-      .eq('user_id', user.id)
       .select()
       .single()
 

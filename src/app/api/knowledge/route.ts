@@ -27,7 +27,6 @@ export async function GET(request: Request) {
     const { data: documents, error, count } = await readClient
       .from('knowledge_documents')
       .select('*', { count: 'exact' })
-      .eq('user_id', user.id)
       .order('created_at', { ascending: false })
       .range(from, to)
 
@@ -98,12 +97,13 @@ export async function POST(request: Request) {
     const { data: document, error } = await writeClient
       .from('knowledge_documents')
       .insert({
-        user_id: user.id,
         title: validatedData.title,
         source_type: validatedData.source_type,
         source_url: validatedData.source_url || null,
         file_path: null,
         status: 'processing',
+        created_by: user.id,
+        updated_by: user.id,
       })
       .select()
       .single()
@@ -126,7 +126,6 @@ export async function POST(request: Request) {
         .from('knowledge_documents')
         .update({ file_path: filePath })
         .eq('id', document.id)
-        .eq('user_id', user.id)
       if (filePathError) {
         throw new Error(errorMessage('Failed to save knowledge source file path', filePathError), { cause: filePathError })
       }
@@ -136,7 +135,6 @@ export async function POST(request: Request) {
     const buffer = file ? Buffer.from(await file.arrayBuffer()) :
       validatedData.content ? Buffer.from(validatedData.content, 'utf8') : undefined
     await new AIOrchestrator().processDocument(
-      user.id,
       document.id,
       validatedData.source_type,
       validatedData.source_url,
@@ -160,7 +158,6 @@ export async function POST(request: Request) {
           updated_at: new Date().toISOString(),
         })
         .eq('id', documentId)
-        .eq('user_id', userId)
       if (failureUpdateError) {
         normalizedError.failureStatusUpdate = normalizeError(failureUpdateError)
       }

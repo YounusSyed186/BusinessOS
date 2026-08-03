@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { createServerSupabaseClient } from '@/lib/supabase/server'
 import { metaIntegrationConfigSchema, twilioIntegrationConfigSchema } from '@/lib/utils/validation'
+import { Twilio } from 'twilio'
 
 export async function GET(request: Request) {
   try {
@@ -14,7 +15,6 @@ export async function GET(request: Request) {
     const { data: integrations, error } = await supabase
       .from('integrations')
       .select('*')
-      .eq('user_id', user.id)
 
     if (error) {
       return NextResponse.json({ success: false, error: error.message }, { status: 500 })
@@ -43,10 +43,22 @@ export async function POST(request: Request) {
     }
 
     // Validate config based on provider
+    let isConnected = false
     if (provider === 'meta') {
       metaIntegrationConfigSchema.parse(config)
     } else if (provider === 'twilio') {
-      twilioIntegrationConfigSchema.parse(config)
+      const twilioConfig = twilioIntegrationConfigSchema.parse(config)
+      config.whatsapp_number = twilioConfig.whatsapp_number
+      try {
+        const client = new Twilio(twilioConfig.account_sid, twilioConfig.auth_token)
+        const account = await client.api.v2010.accounts(twilioConfig.account_sid).fetch()
+        isConnected = account.status === 'active'
+      } catch {
+        return NextResponse.json(
+          { success: false, error: 'Twilio rejected the Account SID or Auth Token.' },
+          { status: 400 }
+        )
+      }
     } else {
       return NextResponse.json({ success: false, error: 'Invalid provider' }, { status: 400 })
     }
@@ -55,14 +67,13 @@ export async function POST(request: Request) {
     const { data: integration, error } = await supabase
       .from('integrations')
       .upsert({
-        user_id: user.id,
         provider,
         config,
         is_enabled,
-        // Saved credentials are not proof of provider connectivity.
-        is_connected: false,
+        is_connected: isConnected,
+        updated_by: user.id,
         updated_at: new Date().toISOString(),
-      })
+      }, { onConflict: 'provider' })
       .select()
       .single()
 

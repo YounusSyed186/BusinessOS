@@ -14,7 +14,6 @@ export async function GET() {
     const { data: settings, error } = await supabase
       .from('business_settings')
       .select('*')
-      .eq('user_id', user.id)
       .single()
 
     if (error && error.code !== 'PGRST116') {
@@ -60,10 +59,11 @@ export async function POST(request: Request) {
     const { data: settings, error } = await supabase
       .from('business_settings')
       .upsert({
-        user_id: user.id,
+        singleton: true,
         ...validatedData,
+        updated_by: user.id,
         updated_at: new Date().toISOString(),
-      })
+      }, { onConflict: 'singleton' })
       .select()
       .single()
 

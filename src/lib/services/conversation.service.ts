@@ -4,6 +4,7 @@ import { IWhatsAppProvider, IncomingMessage } from '@/lib/services/whatsapp/prov
 import { LeadService } from '@/lib/services/lead.service'
 import { AppointmentService } from '@/lib/services/appointment.service'
 import { logger } from '@/lib/utils/logger'
+import { humanTakeoverDeadline } from '@/lib/conversation-handling'
 
 export class ConversationService {
   private aiOrchestrator: AIOrchestrator
@@ -21,12 +22,10 @@ export class ConversationService {
   /**
    * Process incoming message from WhatsApp
    */
-  async processIncomingMessage(message: IncomingMessage, userId: string): Promise<void> {
-    // Webhooks do not carry a user's Supabase session. Tenant resolution is
-    // performed by the signed webhook route and all writes are then explicitly
-    // scoped to that tenant using the server-only client.
+  async processIncomingMessage(message: IncomingMessage): Promise<void> {
     const supabase = await createServiceSupabaseClient()
     const log = logger
+    const startedAt = Date.now()
 
     try {
       log.whatsapp('Processing incoming message', this.whatsappProvider.getProviderName(), {
@@ -35,69 +34,43 @@ export class ConversationService {
         messageType: message.messageType,
       })
 
-      // Find or create customer
-      const customer = await this.findOrCreateCustomer(supabase, message.from, userId)
-      log.database('Customer resolved', 'findOrCreate', { customerId: customer.id })
-
-      // Find or create conversation
-      const conversation = await this.findOrCreateConversation(supabase, customer.id, message)
-      log.database('Conversation resolved', 'findOrCreate', { 
-        conversationId: conversation.id, 
-        handlingMode: conversation.handling_mode 
+      const ingestionStartedAt = Date.now()
+      const { data: ingestion, error: ingestionError } = await supabase
+        .rpc('ingest_whatsapp_message', {
+          p_phone_number: message.from,
+          p_external_message_id: message.externalId,
+          p_provider: this.whatsappProvider.getProviderName(),
+          p_message_type: message.messageType,
+          p_content: message.content,
+          p_metadata: message.metadata || {},
+        })
+        .single()
+      if (ingestionError || !ingestion) {
+        throw new Error(`Failed to ingest incoming message: ${ingestionError?.message || 'empty RPC result'}`)
+      }
+      const ingestResult = ingestion as {
+        customer: any
+        conversation: any
+        is_duplicate: boolean
+        resumed_ai: boolean
+      }
+      const customer = ingestResult.customer
+      const conversation = ingestResult.conversation
+      log.database('Inbound message ingested transactionally', 'rpc', {
+        customerId: customer.id,
+        conversationId: conversation.id,
+        handlingMode: conversation.handling_mode,
+        resumedAI: ingestResult.resumed_ai,
+        durationMs: Date.now() - ingestionStartedAt,
       })
 
-      // Check for duplicate message (idempotency)
-      const { data: existingMessage } = await supabase
-        .from('messages')
-        .select('id')
-        .eq('external_message_id', message.externalId)
-        .single()
-
-      if (existingMessage) {
+      if (ingestResult.is_duplicate) {
         log.warn('Duplicate message detected, skipping', {
           externalId: message.externalId,
           conversationId: conversation.id,
         })
         return
       }
-
-      // Store incoming message
-      const { error: msgError } = await supabase.from('messages').insert({
-        conversation_id: conversation.id,
-        customer_id: customer.id,
-        user_id: conversation.user_id,
-        direction: 'inbound',
-        sender_type: 'customer',
-        message_type: message.messageType,
-        content: message.content,
-        external_message_id: message.externalId,
-        provider: this.whatsappProvider.getProviderName(),
-        metadata: message.metadata || {},
-      })
-
-      if (msgError) {
-        log.error('Failed to store incoming message', msgError, { conversationId: conversation.id })
-      } else {
-        log.database('Incoming message stored', 'insert', { 
-          conversationId: conversation.id, 
-          externalId: message.externalId 
-        })
-      }
-
-      // Update conversation last_message_at
-      await supabase
-        .from('conversations')
-        .update({ last_message_at: new Date().toISOString() })
-        .eq('id', conversation.id)
-
-      // Log activity
-      await supabase.from('conversation_activity').insert({
-        conversation_id: conversation.id,
-        user_id: conversation.user_id,
-        activity_type: 'message_received',
-        description: `Customer sent a ${message.messageType} message`,
-        actor_type: 'customer',
-      })
 
       // Check if AI should respond
       if (conversation.handling_mode === 'ai') {
@@ -115,104 +88,11 @@ export class ConversationService {
     } catch (error) {
       log.error('Error processing incoming message', error, { 
         externalId: message.externalId,
-        from: message.from 
+        from: message.from,
+        durationMs: Date.now() - startedAt,
       })
+      throw error
     }
-  }
-
-  /**
-   * Find or create customer by phone number
-   */
-  private async findOrCreateCustomer(supabase: any, phoneNumber: string, userId: string): Promise<any> {
-    const normalizedPhone = phoneNumber.replace('whatsapp:', '')
-
-    // Try to find existing customer
-    const { data: customers } = await supabase
-      .from('customers')
-      .select('*')
-      .eq('phone_number', normalizedPhone)
-      .eq('user_id', userId)
-      .limit(1)
-
-    if (customers && customers.length > 0) {
-      return customers[0]
-    }
-
-    // Create new customer
-    const { data: customer, error } = await supabase
-      .from('customers')
-      .insert({
-        user_id: userId,
-        phone_number: normalizedPhone,
-        name: null,
-        email: null,
-        notes: null,
-        tags: [],
-        lead_status: 'new',
-        lead_score: 0,
-      })
-      .select()
-      .single()
-
-    if (error) {
-      throw new Error(`Failed to create customer: ${error.message}`)
-    }
-
-    return customer
-  }
-
-  /**
-   * Find or create conversation
-   */
-  private async findOrCreateConversation(supabase: any, customerId: string, message: IncomingMessage): Promise<any> {
-    // Try to find existing open conversation
-    const { data: conversations } = await supabase
-      .from('conversations')
-      .select('*')
-      .eq('customer_id', customerId)
-      .eq('status', 'open')
-      .order('created_at', { ascending: false })
-      .limit(1)
-
-    if (conversations && conversations.length > 0) {
-      return conversations[0]
-    }
-
-    // Get user_id from customer
-    const { data: customer } = await supabase
-      .from('customers')
-      .select('user_id')
-      .eq('id', customerId)
-      .single()
-
-    // Create new conversation
-    const { data: conversation, error } = await supabase
-      .from('conversations')
-      .insert({
-        user_id: customer.user_id,
-        customer_id: customerId,
-        channel: 'whatsapp',
-        provider: this.whatsappProvider.getProviderName(),
-        status: 'open',
-        handling_mode: 'ai',
-      })
-      .select()
-      .single()
-
-    if (error) {
-      throw new Error(`Failed to create conversation: ${error.message}`)
-    }
-
-    // Log activity
-    await supabase.from('conversation_activity').insert({
-      conversation_id: conversation.id,
-      user_id: conversation.user_id,
-      activity_type: 'conversation_created',
-      description: 'New conversation started',
-      actor_type: 'system',
-    })
-
-    return conversation
   }
 
   /**
@@ -232,31 +112,23 @@ export class ConversationService {
         customerId: customer.id 
       })
 
-      // Get business settings and profile
-      log.database('Fetching business settings', 'select', { userId: conversation.user_id })
-      const { data: settings } = await supabase
-        .from('business_settings')
-        .select('*')
-        .eq('user_id', conversation.user_id)
-        .single()
-
-      const { data: profile } = await supabase
-        .from('profiles')
-        .select('*')
-        .eq('user_id', conversation.user_id)
-        .single()
-
-      if (!settings) {
-        log.warn('No business settings found', { userId: conversation.user_id })
-      }
-
-      // Get conversation history
-      const { data: messages } = await supabase
-        .from('messages')
-        .select('*')
-        .eq('conversation_id', conversation.id)
-        .order('created_at', { ascending: true })
-        .limit(20)
+      const contextStartedAt = Date.now()
+      const [settingsResult, profileResult, messagesResult] = await Promise.all([
+        supabase.from('business_settings').select('*').single(),
+        supabase.from('profiles').select('*').single(),
+        supabase.from('messages').select('*').eq('conversation_id', conversation.id)
+          .order('created_at', { ascending: false }).limit(20),
+      ])
+      if (settingsResult.error) throw new Error(`Failed to load business settings: ${settingsResult.error.message}`)
+      if (profileResult.error) throw new Error(`Failed to load business profile: ${profileResult.error.message}`)
+      if (messagesResult.error) throw new Error(`Failed to load conversation history: ${messagesResult.error.message}`)
+      const settings = settingsResult.data
+      const profile = profileResult.data
+      const messages = [...(messagesResult.data || [])].reverse()
+      log.database('AI context loaded concurrently', 'select', {
+        conversationId: conversation.id,
+        durationMs: Date.now() - contextStartedAt,
+      })
 
       const messageHistory = messages?.map((msg: any) => ({
         role: msg.sender_type === 'customer' ? 'user' : 'assistant',
@@ -276,7 +148,6 @@ export class ConversationService {
         {
           conversationId: conversation.id,
           customerId: customer.id,
-          userId: conversation.user_id,
           messages: messageHistory,
           businessSettings: settings,
           businessProfile: profile,
@@ -301,7 +172,7 @@ export class ConversationService {
           reason: aiResponse.intent,
           confidence: aiResponse.confidence,
         })
-        await this.handleHandoff(supabase, conversation.id, conversation.user_id)
+        await this.handleHandoff(supabase, conversation.id)
         return
       }
 
@@ -313,7 +184,7 @@ export class ConversationService {
             customerId: customer.id,
             intent: aiResponse.intent,
           })
-          await this.leadService.createLead(conversation.user_id, {
+          await this.leadService.createLead(undefined, {
             customerId: customer.id,
             conversationId: conversation.id,
             notes: `AI detected lead intent: ${aiResponse.intent}`,
@@ -335,7 +206,7 @@ export class ConversationService {
           })
           const appointmentDetails = this.extractAppointmentDetails(aiResponse, customer.id, conversation.id)
           if (appointmentDetails) {
-            await this.appointmentService.createAppointment(conversation.user_id, appointmentDetails)
+            await this.appointmentService.createAppointment(undefined, appointmentDetails)
           }
         } catch (error) {
           log.error('Error creating appointment from AI response', error, { 
@@ -353,6 +224,7 @@ export class ConversationService {
           replyPreview: aiResponse.reply.substring(0, 100),
         })
 
+        const deliveryStartedAt = Date.now()
         const sendResult = await this.whatsappProvider.sendMessage({
           to: message.from,
           content: aiResponse.reply,
@@ -365,40 +237,21 @@ export class ConversationService {
             externalId: sendResult.externalId,
           })
 
-          // Store AI message
-          const { error: storeError } = await supabase.from('messages').insert({
-            conversation_id: conversation.id,
-            customer_id: customer.id,
-            user_id: conversation.user_id,
-            direction: 'outbound',
-            sender_type: 'ai',
-            message_type: 'text',
-            content: aiResponse.reply,
-            external_message_id: sendResult.externalId,
-            provider: this.whatsappProvider.getProviderName(),
-            metadata: {
-              intent: aiResponse.intent,
-              confidence: aiResponse.confidence,
-            },
+          const recordingStartedAt = Date.now()
+          const { error: recordError } = await supabase.rpc('record_whatsapp_outbound', {
+            p_conversation_id: conversation.id,
+            p_customer_id: customer.id,
+            p_external_message_id: sendResult.externalId,
+            p_provider: this.whatsappProvider.getProviderName(),
+            p_content: aiResponse.reply,
+            p_metadata: { intent: aiResponse.intent, confidence: aiResponse.confidence },
+            p_sender_type: 'ai',
+            p_message_type: 'text',
           })
-
-          if (storeError) {
-            log.error('Failed to store AI message', storeError, { conversationId: conversation.id })
-          }
-
-          // Update conversation last_message_at
-          await supabase
-            .from('conversations')
-            .update({ last_message_at: new Date().toISOString() })
-            .eq('id', conversation.id)
-
-          // Log activity
-          await supabase.from('conversation_activity').insert({
-            conversation_id: conversation.id,
-            user_id: conversation.user_id,
-            activity_type: 'message_sent',
-            description: 'AI sent a message',
-            actor_type: 'ai',
+          if (recordError) throw new Error(`Failed to record outbound message: ${recordError.message}`)
+          log.database('Outbound message recorded transactionally', 'rpc', {
+            conversationId: conversation.id,
+            durationMs: Date.now() - recordingStartedAt,
           })
         } else {
           log.error('Failed to send AI response', new Error(sendResult.error || 'Unknown error'), {
@@ -406,6 +259,11 @@ export class ConversationService {
             provider: this.whatsappProvider.getProviderName(),
           })
         }
+        log.whatsapp('Twilio delivery attempt completed', this.whatsappProvider.getProviderName(), {
+          conversationId: conversation.id,
+          success: sendResult.success,
+          durationMs: Date.now() - deliveryStartedAt,
+        })
       } else {
         log.warn('AI returned empty reply', { conversationId: conversation.id })
       }
@@ -414,17 +272,15 @@ export class ConversationService {
         conversationId: conversation.id,
         customerId: customer.id,
       })
+      throw error
     }
   }
 
   /**
    * Handle handoff to human
    */
-  private async handleHandoff(supabase: any, conversationId: string, userId: string): Promise<void> {
-    logger.info('Handing off conversation to human', {
-      conversationId,
-      userId,
-    })
+  private async handleHandoff(supabase: any, conversationId: string): Promise<void> {
+    logger.info('Handing off conversation to human', { conversationId })
 
     const { error: updateError } = await supabase
       .from('conversations')
@@ -444,7 +300,6 @@ export class ConversationService {
     // Log activity
     await supabase.from('conversation_activity').insert({
       conversation_id: conversationId,
-      user_id: userId,
       activity_type: 'human_takeover',
       description: 'AI handed off to human (low confidence or explicit request)',
       actor_type: 'ai',
@@ -489,6 +344,7 @@ export class ConversationService {
     mediaUrl?: string
   ): Promise<any> {
     const supabase = await createServerSupabaseClient()
+    const { data: { user } } = await supabase.auth.getUser()
 
     logger.info('Sending human message', { conversationId, messageType })
 
@@ -538,7 +394,7 @@ export class ConversationService {
       .insert({
         conversation_id: conversationId,
         customer_id: conversation.customer_id,
-        user_id: conversation.user_id,
+        created_by: user?.id || null,
         direction: 'outbound',
         sender_type: 'human',
         message_type: messageType,
@@ -557,13 +413,18 @@ export class ConversationService {
     // Update conversation last_message_at
     await supabase
       .from('conversations')
-      .update({ last_message_at: new Date().toISOString() })
+      .update({
+        last_message_at: new Date().toISOString(),
+        ...(conversation.handling_mode === 'human' && {
+          human_takeover_until: humanTakeoverDeadline(),
+        }),
+      })
       .eq('id', conversationId)
 
     // Log activity
     await supabase.from('conversation_activity').insert({
       conversation_id: conversationId,
-      user_id: conversation.user_id,
+      actor_user_id: user?.id || null,
       activity_type: 'message_sent',
       description: 'Human sent a message',
       actor_type: 'human',

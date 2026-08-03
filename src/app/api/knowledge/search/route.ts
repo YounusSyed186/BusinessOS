@@ -25,7 +25,6 @@ export async function POST(request: Request) {
       query_embedding: queryEmbedding,
       match_threshold,
       match_count,
-      match_user_id: user.id,
     })
 
     if (error) {

@@ -19,7 +19,7 @@ jest.mock('@/lib/supabase/server', () => ({
         select: () => ({ single: mockInsertSingle }),
       }),
       update: () => ({
-        eq: () => ({ eq: mockUpdateFinal }),
+        eq: mockUpdateFinal,
       }),
     }),
   })),

@@ -14,73 +14,61 @@ export async function GET(request: Request) {
     const { count: totalConversations } = await supabase
       .from('conversations')
       .select('*', { count: 'exact', head: true })
-      .eq('user_id', user.id)
 
     const { count: aiConversations } = await supabase
       .from('conversations')
       .select('*', { count: 'exact', head: true })
-      .eq('user_id', user.id)
       .eq('handling_mode', 'ai')
 
     const { count: humanConversations } = await supabase
       .from('conversations')
       .select('*', { count: 'exact', head: true })
-      .eq('user_id', user.id)
       .eq('handling_mode', 'human')
 
     // Get message metrics
     const { count: totalMessages } = await supabase
       .from('messages')
       .select('*', { count: 'exact', head: true })
-      .eq('user_id', user.id)
 
     const { count: customerMessages } = await supabase
       .from('messages')
       .select('*', { count: 'exact', head: true })
-      .eq('user_id', user.id)
       .eq('sender_type', 'customer')
 
     const { count: aiMessages } = await supabase
       .from('messages')
       .select('*', { count: 'exact', head: true })
-      .eq('user_id', user.id)
       .eq('sender_type', 'ai')
 
     const { count: humanMessages } = await supabase
       .from('messages')
       .select('*', { count: 'exact', head: true })
-      .eq('user_id', user.id)
       .eq('sender_type', 'human')
 
     // Get lead metrics
     const { count: totalLeads } = await supabase
       .from('leads')
       .select('*', { count: 'exact', head: true })
-      .eq('user_id', user.id)
 
     const { count: qualifiedLeads } = await supabase
       .from('leads')
       .select('*', { count: 'exact', head: true })
-      .eq('user_id', user.id)
       .in('status', ['qualified', 'contacted', 'converted'])
 
     // Get appointment metrics
     const { count: totalAppointments } = await supabase
       .from('appointments')
       .select('*', { count: 'exact', head: true })
-      .eq('user_id', user.id)
 
     const { count: scheduledAppointments } = await supabase
       .from('appointments')
       .select('*', { count: 'exact', head: true })
-      .eq('user_id', user.id)
       .eq('status', 'scheduled')
 
     // Get customer metrics
     const { count: totalCustomers } = await supabase
       .from('customers')
       .select('*', { count: 'exact', head: true })
-      .eq('user_id', user.id)
 
     // Calculate handoff rate
     const handoffRate = (totalConversations || 0) > 0 
