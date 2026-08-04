@@ -1,11 +1,12 @@
 import { createClient } from '@supabase/supabase-js'
 import { createServerClient } from '@supabase/ssr'
 import { cookies } from 'next/headers'
-import { publicEnv } from '@/lib/env'
+import { getPublicEnv } from '@/lib/env'
 
 export async function createServerSupabaseClient() {
   const cookieStore = await cookies()
-  
+  const publicEnv = getPublicEnv()
+
   const supabaseUrl = publicEnv.NEXT_PUBLIC_SUPABASE_URL
   const supabaseAnonKey = publicEnv.NEXT_PUBLIC_SUPABASE_ANON_KEY
 

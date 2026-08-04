@@ -5,6 +5,7 @@ import { DocumentProcessor } from '../knowledge/document-processor'
 import { createServerSupabaseClient, createServiceSupabaseClient } from '@/lib/supabase/server'
 import { logger } from '@/lib/utils/logger'
 import { errorMessage, normalizeError } from '@/lib/utils/error'
+import { buildSystemPrompt, compactBusinessContext } from './prompt-builder.service'
 
 const aiResponseSchema = z.object({
   reply: z.string().min(1),
@@ -47,13 +48,13 @@ export class AIOrchestrator {
       durationMs: Date.now() - retrievalStartedAt,
       contextLength: knowledge.length,
     })
-    const systemPrompt = aiService.buildSystemPrompt(
-      context.businessSettings || {},
-      context.businessProfile || {}
-    )
+    const systemPrompt = buildSystemPrompt(compactBusinessContext(context.businessSettings || {}, context.businessProfile || {}), knowledge)
     const generationStartedAt = Date.now()
     const response = await this.withTimeout(
-      aiService.generateResponse(systemPrompt, message, context.messages, knowledge),
+      aiService.generateResponse(systemPrompt, [
+        ...context.messages.map(item => ({ role: item.role === 'user' ? 'user' as const : 'assistant' as const, content: item.content })),
+        ...(context.messages.at(-1)?.content === message ? [] : [{ role: 'user' as const, content: message }]),
+      ]),
       20_000
     )
     logger.ai('AI generation completed', {
@@ -61,7 +62,7 @@ export class AIOrchestrator {
       durationMs: Date.now() - generationStartedAt,
       totalDurationMs: Date.now() - startedAt,
     })
-    const parsed = aiResponseSchema.safeParse(response)
+    const parsed = aiResponseSchema.safeParse(response.result)
     if (!parsed.success) {
       logger.warn('AI provider returned an invalid response', {
         conversationId: context.conversationId,

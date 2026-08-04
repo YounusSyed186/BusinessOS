@@ -1,6 +1,7 @@
 import { createBrowserClient } from '@supabase/ssr'
-import { publicEnv } from '@/lib/env'
+import { getPublicEnv } from '@/lib/env'
 
+const publicEnv = getPublicEnv()
 const supabaseUrl = publicEnv.NEXT_PUBLIC_SUPABASE_URL
 const supabaseAnonKey = publicEnv.NEXT_PUBLIC_SUPABASE_ANON_KEY
 

@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { TwilioWhatsAppProvider } from '@/lib/services/whatsapp/twilio.provider'
-import { ConversationService } from '@/lib/services/conversation.service'
+import { storeAndEnqueueAIMessage } from '@/lib/jobs/ai-message.job'
 import { logger } from '@/lib/utils/logger'
 import { validateRequest } from 'twilio'
 import { createServiceSupabaseClient } from '@/lib/supabase/server'
@@ -42,6 +42,7 @@ export async function POST(request: Request) {
       logger.warn('Rejected Twilio webhook with invalid signature', { requestId })
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 })
     }
+    logger.info('AI pipeline stage completed', { stage: 'validate_webhook', requestId, provider: 'twilio', durationMs: Date.now() - startedAt })
 
     const provider = new TwilioWhatsAppProvider()
     // Parse incoming message
@@ -72,17 +73,18 @@ export async function POST(request: Request) {
     logger.webhook('Processing incoming message', 'twilio', { 
       requestId, 
       messageId: message.externalId,
-      from: message.from 
+      stage: 'enqueue_ai_job'
     })
 
-    // Process the message
-    await new ConversationService(new TwilioWhatsAppProvider(integration.config)).processIncomingMessage(message)
+    const queued = await storeAndEnqueueAIMessage(message, 'twilio', requestId)
 
     logger.webhook('Message processed successfully', 'twilio', {
       requestId,
       messageId: message.externalId,
       durationMs: Date.now() - startedAt,
+      duplicate: queued.is_duplicate,
     })
+    logger.info('AI pipeline stage completed', { stage: 'total_webhook_duration', requestId, provider: 'twilio', messageId: message.externalId, durationMs: Date.now() - startedAt })
 
     // Return empty TwiML response
     const twiml = `<?xml version="1.0" encoding="UTF-8"?>

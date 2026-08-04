@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { MetaWhatsAppProvider } from '@/lib/services/whatsapp/meta.provider'
-import { ConversationService } from '@/lib/services/conversation.service'
+import { storeAndEnqueueAIMessage } from '@/lib/jobs/ai-message.job'
 import { logger } from '@/lib/utils/logger'
 import { isValidMetaSignature } from '@/lib/webhook-security'
 import { createServiceSupabaseClient } from '@/lib/supabase/server'
@@ -34,6 +34,7 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   const requestId = Math.random().toString(36).substring(7)
+  const startedAt = Date.now()
   
   try {
     logger.webhook('Meta WhatsApp webhook received', 'meta', { requestId })
@@ -45,6 +46,7 @@ export async function POST(request: Request) {
       logger.warn('Rejected Meta webhook with invalid signature', { requestId })
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 })
     }
+    logger.info('AI pipeline stage completed', { stage: 'validate_webhook', requestId, provider: 'meta', durationMs: Date.now() - startedAt })
     const body = JSON.parse(rawBody)
 
     const provider = new MetaWhatsAppProvider()
@@ -73,13 +75,13 @@ export async function POST(request: Request) {
     logger.webhook('Processing incoming message', 'meta', { 
       requestId, 
       messageId: message.externalId,
-      from: message.from 
+      stage: 'enqueue_ai_job'
     })
 
-    // Process the message
-    await new ConversationService(new MetaWhatsAppProvider(integration.config)).processIncomingMessage(message)
+    const queued = await storeAndEnqueueAIMessage(message, 'meta', requestId)
 
-    logger.webhook('Message processed successfully', 'meta', { requestId, messageId: message.externalId })
+    logger.webhook('Message queued successfully', 'meta', { requestId, messageId: message.externalId, duplicate: queued.is_duplicate, durationMs: Date.now() - startedAt })
+    logger.info('AI pipeline stage completed', { stage: 'total_webhook_duration', requestId, provider: 'meta', messageId: message.externalId, durationMs: Date.now() - startedAt })
     return NextResponse.json({ status: 'ok' })
   } catch (error) {
     logger.error('Meta webhook processing error', error, { requestId })
