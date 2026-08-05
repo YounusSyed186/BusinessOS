@@ -4,9 +4,9 @@ import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import { useEffect, useMemo, useState } from 'react'
 import {
-  Bell, BookOpen, Bot, CalendarDays, ChevronDown, Command, Inbox,
-  LayoutDashboard, Menu, PlugZap, Search, Settings, Sparkles, Target,
-  Users, X, Zap,
+  Activity, Bell, BookOpen, Bot, BriefcaseBusiness, CalendarDays, ChevronDown,
+  Command, Inbox, LayoutDashboard, Layers3, ListChecks, Menu, PackageOpen,
+  PlugZap, ScrollText, Search, Settings, Sparkles, Target, Users, X, Zap,
 } from 'lucide-react'
 
 const navigation = [
@@ -16,6 +16,13 @@ const navigation = [
   { label: 'Leads', href: '/dashboard/leads', icon: Target },
   { label: 'Appointments', href: '/dashboard/appointments', icon: CalendarDays },
   { label: 'Knowledge', href: '/dashboard/knowledge', icon: BookOpen },
+  { label: 'Business', href: '/dashboard/business', icon: BriefcaseBusiness },
+  { label: 'Services', href: '/dashboard/services', icon: PackageOpen },
+  { label: 'Plans', href: '/dashboard/services/plans', icon: Layers3 },
+  { label: 'Plan Features', href: '/dashboard/services/features', icon: ListChecks },
+  { label: 'AI Rules', href: '/dashboard/ai-rules', icon: ScrollText },
+  { label: 'AI Logs', href: '/dashboard/ai-logs', icon: Activity },
+  { label: 'AI Operations', href: '/dashboard/ai-operations', icon: Bot },
   { label: 'Employees', href: '/dashboard/employees', icon: Users, adminOnly: true },
   { label: 'Integrations', href: '/dashboard/integrations', icon: PlugZap, adminOnly: true },
   { label: 'Settings', href: '/dashboard/settings', icon: Settings, adminOnly: true },
@@ -100,6 +107,7 @@ export function AppShell({ userEmail, role, children }: { userEmail: string; rol
 
 function Brand() { return <Link href="/dashboard" className="flex h-16 items-center gap-3 px-5"><span className="grid h-9 w-9 place-items-center rounded-xl bg-[linear-gradient(145deg,var(--primary),var(--ai))] text-white shadow-md"><Zap className="h-5 w-5" /></span><span><strong className="block text-[15px] tracking-tight">BusinessOS</strong><span className="block text-[10px] font-semibold uppercase tracking-[.18em] text-[var(--text-muted)]">AI command center</span></span></Link> }
 
-function Nav({ items, pathname, onNavigate }: { items: typeof navigation; pathname: string; onNavigate: () => void }) { return <nav aria-label="Primary" className="mt-4 flex-1 space-y-1 overflow-y-auto px-3">{items.map(({ label, href, icon: Icon }) => <Link onClick={onNavigate} key={href} href={href} className={`group flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${isActive(pathname, href) ? 'bg-[var(--primary-soft)] text-[var(--primary-strong)]' : 'text-[var(--text-muted)] hover:bg-[var(--muted)] hover:text-[var(--foreground)]'}`}><Icon className="h-[18px] w-[18px]" /><span>{label}</span>{label === 'Inbox' && <span className="ml-auto rounded-full bg-[var(--primary)] px-2 py-0.5 text-[10px] text-white">Live</span>}</Link>)}</nav> }
+function Nav({ items, pathname, onNavigate }: { items: typeof navigation; pathname: string; onNavigate: () => void }) { const activeHref = getActiveHref(pathname, items); return <nav aria-label="Primary" className="mt-4 flex-1 space-y-1 overflow-y-auto px-3">{items.map(({ label, href, icon: Icon }) => <Link onClick={onNavigate} key={href} href={href} className={`group flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${href === activeHref ? 'bg-[var(--primary-soft)] text-[var(--primary-strong)]' : 'text-[var(--text-muted)] hover:bg-[var(--muted)] hover:text-[var(--foreground)]'}`}><Icon className="h-[18px] w-[18px]" /><span>{label}</span>{label === 'Inbox' && <span className="ml-auto rounded-full bg-[var(--primary)] px-2 py-0.5 text-[10px] text-white">Live</span>}</Link>)}</nav> }
 
 function isActive(pathname: string, href: string) { return href === '/dashboard' ? pathname === href : pathname.startsWith(href) }
+function getActiveHref(pathname: string, items: typeof navigation) { return items.filter(item => isActive(pathname, item.href)).sort((a, b) => b.href.length - a.href.length)[0]?.href }
