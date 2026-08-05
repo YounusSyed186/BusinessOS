@@ -133,3 +133,7 @@ ON CONFLICT (email) DO UPDATE SET
   role = EXCLUDED.role,
   status = EXCLUDED.status,
   updated_at = now();
+
+-- Load the idempotent service, plan, feature, and catalogue-rule seed.
+-- \ir resolves relative to this file, so this works from any project directory.
+\ir seed_services_inr.sql

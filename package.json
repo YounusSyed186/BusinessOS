@@ -12,7 +12,9 @@
     "test:watch": "jest --watch",
     "test:coverage": "jest --coverage",
     "db:migrate": "supabase db push",
-    "db:reset": "supabase db reset"
+    "db:reset": "supabase db reset",
+    "queue:reconcile": "node scripts/queue-reconcile.mjs",
+    "knowledge:reindex": "node scripts/knowledge-reindex.mjs"
   },
   "dependencies": {
     "@google/generative-ai": "^0.21.0",

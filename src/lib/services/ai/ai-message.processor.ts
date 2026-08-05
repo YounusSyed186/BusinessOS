@@ -1,21 +1,24 @@
 import { createServiceSupabaseClient } from '@/lib/supabase/server'
 import { WhatsAppProviderFactory } from '@/lib/services/whatsapp/provider.factory'
 import { AIService, AIResponse, AIResponseSchema } from './ai.service'
-import { buildDeduplicatedHistory, buildStructuredSystemPrompt, ConversationMessage } from './prompt-builder.service'
-import { knowledgeRetrievalDecision, retrieveKnowledge } from './rag.service'
-import { loadAIContext, requestCustomerName, shouldSearchKnowledge, updateConversationContext } from './structured-context.service'
+import { buildDeduplicatedHistory, buildPrompt, ConversationMessage } from './prompt-builder.service'
+import { knowledgeRetrievalDecision } from './rag.service'
+import {retrieveRelevantKnowledge,fetchExactKnowledgeValues,fetchCompactCatalogue,fetchCompactCatalogueContext} from '../knowledge/knowledge-retrieval.service'
+import {detectIntent} from './intent-detector.service'
+import {selectResponseStyleRules,selectRules} from './rule-selector.service'
+import { loadAIContext, requestCustomerName, updateConversationContext } from './structured-context.service'
 import { getAIPipelineConfig } from './pipeline-config'
 import { measureStage, PipelineMetadata, withTimeout } from './pipeline-timing'
 import { logger } from '@/lib/utils/logger'
-import {classifyProcessingOperation,completeProcessingOperation,failProcessingOperation,sendIntermediateMessage,startProcessingOperation} from './processing-operation.service'
+import {classifyProcessingOperation,completeProcessingOperation,failProcessingOperation,raceProcessingWork,sendIntermediateMessage,startProcessingOperation} from './processing-operation.service'
 import {executeRequestedTool} from './controlled-tools.service'
 import {maybeUpdateConversationSummary} from './conversation-summary.service'
 import { contactValueAppearsInMessage, extractCustomerContact, persistCustomerContact } from './customer-contact.service'
-import { appointmentAvailabilityReply, appointmentConfirmationReply, appointmentDraftReply, appointmentErrorReply, customerNameRequest, failureReply } from './response-template.service'
+import { appendCustomerNameRequest, appointmentAvailabilityReply, appointmentDraftReply, appointmentErrorReply, customerNameRequest, ensureResponseEmoji, failureReply, isGreetingOnlyMessage } from './response-template.service'
 
 interface JobRow {
   id: string; provider: 'twilio' | 'meta'; provider_message_id: string; inbound_message_id: string; conversation_id: string;
-  customer_id: string; request_id: string; attempts: number; reply_sent_at?: string; result?: AIResponse
+  customer_id: string; request_id: string; attempts: number; created_at?:string; reply_sent_at?: string; result?: AIResponse
 }
 
 const fallback: AIResponse = { reply: failureReply(), intent: 'human_handoff', confidence: 0, should_handoff: true, should_create_lead: false, should_book_appointment: false, collected_customer_data: {}, sourcesUsed:[] }
@@ -37,17 +40,20 @@ export async function processQueuedAIMessage(job: JobRow): Promise<void> {
       logger.info('AI pipeline skipped', { ...metadata, reason: 'human_takeover' })
       return
     }
+    const {data:newerJobs}=await supabase.from('ai_message_jobs').select('id,inbound_message_id').eq('conversation_id',job.conversation_id).eq('status','pending').gt('created_at',(job as any).created_at||'1970-01-01').order('created_at',{ascending:false}).limit(1)
+    if(newerJobs?.length){await supabase.from('ai_message_jobs').update({status:'superseded',superseded_by_job_id:newerJobs[0].id,merged_into_job_id:newerJobs[0].id,skip_reason:'newer_conversation_message'}).eq('id',job.id);logger.info('Conversation jobs coalesced',{conversationId:job.conversation_id,latestJobId:newerJobs[0].id,mergedJobIds:[job.id],supersededJobIds:[job.id]});return}
 
     let result = job.result ? AIResponseSchema.parse(job.result) : undefined
     if (!replySent) {
       const config = getAIPipelineConfig()
       const decision = knowledgeRetrievalDecision(messageResult.data.content)
-      ragUsed = shouldSearchKnowledge(messageResult.data.content) && decision.use
+      const detectedIntent=detectIntent(messageResult.data.content)
+      ragUsed = decision.use && !['list_all_services','business_information','appointment','human_handoff'].includes(detectedIntent)
       const classification=classifyProcessingOperation(messageResult.data.content,ragUsed)
       const operation=await startProcessingOperation({conversationId:job.conversation_id,customerId:job.customer_id,inboundMessageId:job.inbound_message_id,operationType:classification.type,metadata:{request_id:job.request_id,rag_used:ragUsed}})
       operationId=operation.id
       const [settingsResult, structured, integrationResult, customerResult] = await measureStage('load_business_context', () => Promise.all([
-        supabase.from('business_settings').select('ai_enabled,ai_name,ai_personality,ai_response_style,auto_handoff_enabled').single(),
+        supabase.from('business_settings').select('ai_enabled,ai_name,ai_language,ai_personality,ai_response_style,auto_handoff_enabled').single(),
         loadAIContext(job.conversation_id,job.customer_id),
         supabase.from('integrations').select('provider,is_enabled,config').eq('provider',job.provider).eq('is_enabled',true).single(),
         supabase.from('customers').select('phone_number').eq('id',job.customer_id).single(),
@@ -67,13 +73,15 @@ export async function processQueuedAIMessage(job: JobRow): Promise<void> {
       const directPersisted=await persistCustomerContact({customerId:job.customer_id,conversationId:job.conversation_id,existing:structured.customer,details:directContact})
       if(directPersisted.updatedName){structured.customer.name=directPersisted.name;structured.customer.preferred_name=directPersisted.name;structured.customer.name_verified=true;structured.conversation.customer_name_collected_at=new Date().toISOString()}
       if(directPersisted.updatedEmail)structured.customer.email=directPersisted.email
+      let appendNameRequest=false
       if(!structured.customer.name&&!structured.customer.preferred_name&&!structured.conversation.customer_name_requested_at){
         await requestCustomerName(job.conversation_id)
-        result={reply:customerNameRequest(structured.rules),intent:'general_enquiry',confidence:1,should_handoff:false,should_create_lead:false,should_book_appointment:false,collected_customer_data:{},sourcesUsed:['conversation','customer']}
+        if(isGreetingOnlyMessage(messageResult.data.content))result={reply:customerNameRequest(structured.rules,settingsResult.data.ai_name,structured.business?.business_name),intent:'general_enquiry',confidence:1,should_handoff:false,should_create_lead:false,should_book_appointment:false,collected_customer_data:{},sourcesUsed:['conversation','customer']}
+        else appendNameRequest=true
       } else if(directContact.nameDeclined){
         const collectedInformation={...(structured.context?.collected_information||{}),name_collection:'skipped'}
         await supabase.from('conversation_context').upsert({conversation_id:job.conversation_id,collected_information:collectedInformation},{onConflict:'conversation_id'})
-        structured.context={...(structured.context||{}),collected_information:collectedInformation}
+        structured.context=structured.context?{...structured.context,collected_information:collectedInformation}:null
       }
       if (integrationResult.error || !integrationResult.data) throw new Error('WhatsApp integration is unavailable')
       const provider = WhatsAppProviderFactory.getProviderFromIntegration(integrationResult.data)
@@ -81,22 +89,26 @@ export async function processQueuedAIMessage(job: JobRow): Promise<void> {
       const customer=customerResult.data
       let generationFailed=false
       const prepareFinal=async()=>{
-        const knowledge = ragUsed ? await retrieveKnowledge(messageResult.data.content, { ...metadata, ragUsed: true }) : { context: '', count: 0, degraded: false }
-        knowledgeMatchCount = knowledge.count
+        let chunks:any[]=[];try{chunks=ragUsed&&structured.business?.id?await retrieveRelevantKnowledge({businessId:structured.business.id,query:messageResult.data.content}):[]}catch(error){logger.warn('Knowledge retrieval degraded',{...metadata,errorName:error instanceof Error?error.name:'UnknownError'})}
+        knowledgeMatchCount = chunks.length
         logger.info('RAG decision', { ...metadata, ragUsed, ragSkipReason: decision.use ? undefined : decision.reason, knowledgeMatchCount })
-        if(ragUsed&&knowledge.degraded){generationFailed=true;return{...fallback,intent:'human_handoff' as const}}
         if(result)return result
-        const systemPrompt = await measureStage('build_prompt', async () => buildStructuredSystemPrompt({settings:settingsResult.data,business:structured.business,hours:structured.hours,closures:structured.closures,rules:structured.rules,customer:structured.customer,conversation:structured.conversation,context:structured.context,services:structured.services,appointmentDraft:structured.context?.appointment_draft,knowledge:ragUsed?knowledge.context:''}), { ...metadata, ragUsed, historyMessageCount, knowledgeMatchCount })
-        try {const generation=await measureStage('groq_generation',()=>new AIService().generateResponse(systemPrompt,history),{...metadata,ragUsed,historyMessageCount,knowledgeMatchCount});return await measureStage('parse_ai_result',async()=>generation.result,{...metadata,model:generation.model,inputTokens:generation.inputTokens,outputTokens:generation.outputTokens})}
+        const exact=await fetchExactKnowledgeValues(chunks);if(detectedIntent==='list_all_services')exact.services=await fetchCompactCatalogue();else if(!chunks.length&&['pricing','service_details','list_all_plans','plan_comparison'].includes(detectedIntent)){const catalogue=await fetchCompactCatalogueContext(messageResult.data.content,detectedIntent==='pricing'||detectedIntent==='list_all_plans');exact.services=catalogue.services;exact.plans=catalogue.plans;logger.info('Structured catalogue fallback used',{...metadata,intent:detectedIntent,servicesIncluded:exact.services.length,plansIncluded:exact.plans.length})}
+        const selectedRules=selectRules(structured.rules,detectedIntent,config.AI_RULES_TOKEN_BUDGET)
+        const responseStyleRules=selectResponseStyleRules(structured.rules,Math.min(220,config.AI_RULES_TOKEN_BUDGET))
+        const promptInput={business:{name:structured.business?.business_name||'Business',shortDescription:structured.business?.short_description,location:[structured.business?.city,structured.business?.state,structured.business?.country].filter(Boolean).join(', '),phone:structured.business?.primary_phone,email:structured.business?.primary_email,website:structured.business?.website_url,workingHours:JSON.stringify(structured.hours),bookingEnabled:Boolean(structured.business?.consultation_enabled)},assistant:{name:settingsResult.data.ai_name,language:settingsResult.data.ai_language,personality:settingsResult.data.ai_personality,responseStyle:settingsResult.data.ai_response_style},customer:{name:structured.customer!.name,preferredName:structured.customer!.preferred_name,email:structured.customer!.email,nameVerified:structured.customer!.name_verified},conversation:{summary:structured.conversation!.conversation_summary,intent:structured.conversation!.detected_intent,unresolvedQuestions:structured.context?.unresolved_questions},currentMessage:messageResult.data.content,history,retrievedKnowledge:chunks,rules:selectedRules,responseStyleRules,services:exact.services,plans:exact.plans,appointment:structured.context?.appointment_draft&&Object.keys(structured.context.appointment_draft).length?{serviceName:structured.context.appointment_draft.requested_service_name,requestedDate:structured.context.appointment_draft.preferred_date,requestedTime:structured.context.appointment_draft.preferred_time,status:'draft',confirmed:false}:null,answerDirectlyAndRequestName:appendNameRequest}
+        let prepared=await measureStage('build_prompt',async()=>buildPrompt(promptInput),{...metadata,ragUsed,historyMessageCount,knowledgeMatchCount})
+        logger.info('AI prompt prepared',{...metadata,model:process.env.GROQ_MODEL||'llama-3.1-8b-instant',estimatedInputTokenCount:prepared.estimatedInputTokens,inputCharacters:prepared.systemPrompt.length+prepared.messages.reduce((n,m)=>n+m.content.length,0),historyMessagesIncluded:prepared.includedHistoryCount,knowledgeChunksIncluded:prepared.includedKnowledgeIds.length,servicesIncluded:prepared.includedServiceIds.length,plansIncluded:prepared.includedPlanIds.length,rulesIncluded:prepared.includedRuleIds.length,compacted:prepared.compacted,removedSections:prepared.removedSections})
+        try {let generation;try{generation=await measureStage('groq_generation',()=>new AIService().generateResponse(prepared.systemPrompt,prepared.messages),{...metadata,ragUsed,historyMessageCount,knowledgeMatchCount})}catch(error){if(!(error instanceof Error)||error.message!=='GROQ_REQUEST_TOO_LARGE')throw error;const original=prepared.estimatedInputTokens;prepared=buildPrompt({...promptInput,forceCompact:true,maxInputTokens:Math.min(config.AI_MAX_INPUT_TOKENS,2500)});logger.warn('Groq 413 compact retry',{...metadata,originalEstimatedTokens:original,compactedEstimatedTokens:prepared.estimatedInputTokens,removedSections:prepared.removedSections,retryCount:1});generation=await new AIService().generateResponse(prepared.systemPrompt,prepared.messages)}logger.info('AI generation completed',{...metadata,model:generation.model,inputTokens:generation.inputTokens,outputTokens:generation.outputTokens,providerLatencyMs:Math.round(performance.now()-startedAt)});return await measureStage('parse_ai_result',async()=>generation.result,{...metadata,model:generation.model,inputTokens:generation.inputTokens,outputTokens:generation.outputTokens})}
         catch(error){generationFailed=true;logger.warn('AI generation degraded to fallback',{...metadata,errorName:error instanceof Error?error.name:'UnknownError'});return fallback}
       }
       const work=prepareFinal()
       if(classification.mayBeSlow){
         const elapsed=operation.started_at?Date.now()-Date.parse(operation.started_at):0
-        const remainingDelay=Math.max(0,config.AI_INTERMEDIATE_MESSAGE_DELAY_MS-elapsed)
-        const raced=await Promise.race([work.then(value=>({value})),new Promise<null>(resolve=>setTimeout(()=>resolve(null),remainingDelay))])
-        if(raced===null){await sendIntermediateMessage({operationId:operation.id,conversationId:job.conversation_id,customerId:job.customer_id,inboundMessageId:job.inbound_message_id,providerName:job.provider,provider,to:customer.phone_number,status:classification.status});result=await work}else result=raced.value
-      } else result=await work
+        const raced=await raceProcessingWork(work,Math.max(0,config.AI_INTERMEDIATE_MESSAGE_DELAY_MS-elapsed))
+        if(raced.completed)result=raced.value
+        else{await sendIntermediateMessage({operationId:operation.id,conversationId:job.conversation_id,customerId:job.customer_id,inboundMessageId:job.inbound_message_id,providerName:job.provider,provider,to:customer.phone_number,status:classification.status});result=await work}
+      }else result=await work
       const modelName=contactValueAppearsInMessage(result.collected_customer_data.name,messageResult.data.content)?result.collected_customer_data.name:undefined
       const modelEmail=contactValueAppearsInMessage(result.collected_customer_data.email,messageResult.data.content)?result.collected_customer_data.email:undefined
       const modelPersisted=await persistCustomerContact({customerId:job.customer_id,conversationId:job.conversation_id,existing:structured.customer,details:{name:modelName,email:modelEmail,nameCorrection:directContact.nameCorrection,emailCorrection:directContact.emailCorrection}})
@@ -105,15 +117,18 @@ export async function processQueuedAIMessage(job: JobRow): Promise<void> {
       const capturedInformation={...(structured.context?.collected_information||{}),...(result.contextUpdates?.collectedInformation||{}),...(directPersisted.updatedName||modelPersisted.updatedName?{customer_name:directPersisted.name||modelPersisted.name}:{}),...(directPersisted.updatedEmail||modelPersisted.updatedEmail?{customer_email:directPersisted.email||modelPersisted.email}:{})}
       result={...result,contextUpdates:{...result.contextUpdates,collectedInformation:capturedInformation}}
       const requestedTool=result.requestedTool
-      if(requestedTool&&['createAppointmentDraft','getAppointmentAvailability','confirmAppointment'].includes(requestedTool.name)){
+      if(requestedTool&&['createAppointmentDraft','getAppointmentAvailability'].includes(requestedTool.name)){
         const toolWork=executeRequestedTool({name:requestedTool.name,arguments:requestedTool.arguments,customerId:job.customer_id,conversationId:job.conversation_id,inboundMessageId:job.inbound_message_id,currentMessage:messageResult.data.content})
-        const toolStatus=requestedTool.name==='getAppointmentAvailability'?'checking_availability' as const:requestedTool.name==='confirmAppointment'?'preparing_appointment' as const:null
-        try{let toolResult:Record<string,any>;if(toolStatus){if(requestedTool.name==='confirmAppointment')await supabase.from('ai_processing_operations').update({operation_type:'appointment_creation'}).eq('id',operation.id);const raced=await Promise.race([toolWork.then(value=>({value:value as Record<string,any>})),new Promise<null>(resolve=>setTimeout(()=>resolve(null),config.AI_INTERMEDIATE_MESSAGE_DELAY_MS))]);if(raced===null){await sendIntermediateMessage({operationId:operation.id,conversationId:job.conversation_id,customerId:job.customer_id,inboundMessageId:job.inbound_message_id,providerName:job.provider,provider,to:customer.phone_number,status:toolStatus});toolResult=await toolWork as Record<string,any>}else toolResult=raced.value}else toolResult=await toolWork as Record<string,any>
+        const toolStatus=requestedTool.name==='getAppointmentAvailability'?'checking_availability' as const:'preparing_appointment' as const
+        try{let toolResult:Record<string,any>;if(toolStatus){if(requestedTool.name==='createAppointmentDraft')await supabase.from('ai_processing_operations').update({operation_type:'appointment_creation'}).eq('id',operation.id);const raced=await raceProcessingWork(toolWork,config.AI_INTERMEDIATE_MESSAGE_DELAY_MS);if(raced.completed)toolResult=raced.value as Record<string,any>;else{await sendIntermediateMessage({operationId:operation.id,conversationId:job.conversation_id,customerId:job.customer_id,inboundMessageId:job.inbound_message_id,providerName:job.provider,provider,to:customer.phone_number,status:toolStatus});toolResult=await toolWork as Record<string,any>}}else toolResult=await toolWork as Record<string,any>
           if(requestedTool.name==='getAppointmentAvailability')result={...result,reply:appointmentAvailabilityReply(structured.rules,toolResult)}
-          if(requestedTool.name==='createAppointmentDraft')result={...result,reply:appointmentDraftReply(structured.rules,toolResult,result.reply)}
-          if(requestedTool.name==='confirmAppointment')result={...result,reply:appointmentConfirmationReply(structured.rules,toolResult),sourcesUsed:Array.from(new Set([...result.sourcesUsed,'appointments' as const]))}
+          if(requestedTool.name==='createAppointmentDraft')result={...result,reply:appointmentDraftReply(structured.rules,toolResult,result.reply),sourcesUsed:toolResult.booked?Array.from(new Set([...result.sourcesUsed,'appointments' as const])):result.sourcesUsed}
         }catch(toolError){result={...result,reply:appointmentErrorReply(structured.rules,toolError instanceof Error?toolError.message:'I could not complete that appointment action.'),should_handoff:false}}
       }
+      if(appendNameRequest&&!generationFailed)result={...result,reply:appendCustomerNameRequest(result.reply,structured.rules)}
+      if(!generationFailed)result={...result,reply:ensureResponseEmoji(result.reply,result.intent,structured.rules)}
+      const {data:newestBeforeSend}=await supabase.from('ai_message_jobs').select('id').eq('conversation_id',job.conversation_id).eq('status','pending').gt('created_at',job.created_at||'1970-01-01').order('created_at',{ascending:false}).limit(1)
+      if(newestBeforeSend?.length){await supabase.from('ai_message_jobs').update({status:'superseded',superseded_by_job_id:newestBeforeSend[0].id,merged_into_job_id:newestBeforeSend[0].id,skip_reason:'newer_message_before_delivery'}).eq('id',job.id);await supabase.from('ai_processing_operations').update({status:'cancelled',completed_at:new Date().toISOString()}).eq('id',operation.id);logger.info('Conversation jobs coalesced',{conversationId:job.conversation_id,latestJobId:newestBeforeSend[0].id,mergedJobIds:[job.id],supersededJobIds:[job.id]});return}
       const generatedResult = result
       const delivery = await measureStage('send_whatsapp_reply', () => withTimeout(provider.sendMessage({ to: customer.phone_number, content: generatedResult.reply, messageType: 'text' }), config.WHATSAPP_SEND_TIMEOUT_MS, 'WhatsApp delivery'), metadata)
       if (!delivery.success || !delivery.externalId) throw new Error('WhatsApp delivery failed')
@@ -126,7 +141,7 @@ export async function processQueuedAIMessage(job: JobRow): Promise<void> {
       await supabase.from('ai_message_jobs').update({ status: 'reply_sent', reply_sent_at: new Date().toISOString(), reply_message_id: outbound?.id, outbound_provider_message_id: delivery.externalId, result }).eq('id', job.id)
       await updateConversationContext(job.conversation_id,job.inbound_message_id,result.intent,{collected_information:result.contextUpdates?.collectedInformation||structured.context?.collected_information||{},missing_information:result.contextUpdates?.missingInformation||structured.context?.missing_information||[],unresolved_questions:result.contextUpdates?.unresolvedQuestions||structured.context?.unresolved_questions||[]})
       await maybeUpdateConversationSummary(job.conversation_id,structured.conversation.detected_intent&&structured.conversation.detected_intent!==result.intent?'intent_changed':'threshold')
-      await supabase.from('ai_execution_logs').insert({conversation_id:job.conversation_id,customer_id:job.customer_id,inbound_message_id:job.inbound_message_id,intent:result.intent,confidence:result.confidence,applied_rule_ids:structured.rules.map(rule=>rule.id),tools_called:result.requestedTool?[result.requestedTool]:[],sources_used:result.sourcesUsed,model_name:process.env.GROQ_MODEL||'llama-3.3-70b-versatile',latency_ms:Math.round(performance.now()-startedAt),response_status:result.should_handoff?'handoff':'success'})
+      await supabase.from('ai_execution_logs').insert({conversation_id:job.conversation_id,customer_id:job.customer_id,inbound_message_id:job.inbound_message_id,intent:result.intent,confidence:result.confidence,applied_rule_ids:structured.rules.map(rule=>rule.id),tools_called:result.requestedTool?[result.requestedTool]:[],sources_used:result.sourcesUsed,model_name:process.env.GROQ_MODEL||'llama-3.1-8b-instant',latency_ms:Math.round(performance.now()-startedAt),response_status:result.should_handoff?'handoff':'success'})
       if(generationFailed)await failProcessingOperation(operation.id,new Error('AI generation failed; fallback response sent'))
       else await completeProcessingOperation(operation.id,outbound?.id)
       replySent = true
@@ -152,7 +167,7 @@ async function processSideEffects(job: JobRow, result: AIResponse) {
   const supabase = await createServiceSupabaseClient()
   const timeout = getAIPipelineConfig().AI_SIDE_EFFECT_TIMEOUT_MS
   if (result.should_create_lead) {await measureStage('create_or_update_lead', () => withTimeout(Promise.resolve(supabase.from('leads').upsert({ customer_id: job.customer_id, conversation_id: job.conversation_id, source: 'whatsapp', notes: `AI detected lead intent: ${result.intent}`, source_message_id: job.inbound_message_id }, { onConflict: 'source_message_id' })).then(response => { if (response.error) throw response.error }), timeout, 'Lead processing'), { requestId: job.request_id, provider: job.provider, conversationId: job.conversation_id, messageId: job.inbound_message_id });await maybeUpdateConversationSummary(job.conversation_id,'lead_created')}
-  // Appointment intent only updates the draft. Persistence requires the validated confirmAppointment backend tool.
+  // A complete appointment draft is persisted immediately by the controlled backend tool.
   if (result.should_handoff) await supabase.from('conversations').update({ handling_mode: 'human' }).eq('id', job.conversation_id)
 }
 
@@ -164,10 +179,10 @@ function classifyError(error: unknown) {
   return 'AI_PROCESSING_FAILED'
 }
 
-export async function processAIMessageBatch(limit = 5) {
+export async function processAIMessageBatch(limit = getAIPipelineConfig().AI_WORKER_CONCURRENCY) {
   const supabase = await createServiceSupabaseClient()
   const { data, error } = await supabase.rpc('claim_ai_message_jobs', { p_limit: limit, p_max_attempts: getAIPipelineConfig().AI_JOB_MAX_ATTEMPTS })
   if (error) throw new Error(`Could not claim AI jobs: ${error.message}`)
-  const outcomes = await Promise.allSettled(((data || []) as JobRow[]).map(processQueuedAIMessage))
-  return { claimed: outcomes.length, succeeded: outcomes.filter(item => item.status === 'fulfilled').length, failed: outcomes.filter(item => item.status === 'rejected').length }
+  let succeeded=0,failed=0;for(const job of(data||[]) as JobRow[]){try{await processQueuedAIMessage(job);succeeded++}catch{failed++}}
+  return { claimed: (data||[]).length, succeeded, failed }
 }

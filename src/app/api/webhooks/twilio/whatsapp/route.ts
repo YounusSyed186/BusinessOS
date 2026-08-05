@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { TwilioWhatsAppProvider } from '@/lib/services/whatsapp/twilio.provider'
 import { storeAndEnqueueAIMessage } from '@/lib/jobs/ai-message.job'
+import { processAIMessageBatch } from '@/lib/services/ai/ai-message.processor'
 import { logger } from '@/lib/utils/logger'
 import { validateRequest } from 'twilio'
 import { createServiceSupabaseClient } from '@/lib/supabase/server'
@@ -77,6 +78,15 @@ export async function POST(request: Request) {
     })
 
     const queued = await storeAndEnqueueAIMessage(message, 'twilio', requestId)
+
+    // Vercel runs the queue worker from vercel.json in production, but `next dev`
+    // has no cron scheduler. Kick it locally so inbound WhatsApp messages do not
+    // remain queued forever during development.
+    if (process.env.NODE_ENV === 'development' && !queued.is_duplicate) {
+      void processAIMessageBatch().catch(error => {
+        logger.error('Local AI queue worker failed', error, { requestId })
+      })
+    }
 
     logger.webhook('Message processed successfully', 'twilio', {
       requestId,

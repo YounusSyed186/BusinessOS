@@ -533,6 +533,87 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public
 ALTER DEFAULT PRIVILEGES IN SCHEMA public
   GRANT ALL PRIVILEGES ON SEQUENCES TO service_role;
 
+-- BEGIN synchronized migration 006_ai_message_jobs.sql
+-- Durable, idempotent WhatsApp AI work queue and side-effect keys.
+CREATE TABLE IF NOT EXISTS public.ai_message_jobs (
+  id uuid PRIMARY KEY DEFAULT uuid_generate_v4(),
+  provider text NOT NULL CHECK (provider IN ('twilio', 'meta')),
+  provider_message_id text NOT NULL,
+  inbound_message_id uuid NOT NULL REFERENCES public.messages(id) ON DELETE CASCADE,
+  conversation_id uuid NOT NULL REFERENCES public.conversations(id) ON DELETE CASCADE,
+  customer_id uuid NOT NULL REFERENCES public.customers(id) ON DELETE CASCADE,
+  request_id text NOT NULL,
+  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','processing','reply_sent','side_effects_completed','failed')),
+  attempts integer NOT NULL DEFAULT 0,
+  available_at timestamptz NOT NULL DEFAULT now(),
+  claimed_at timestamptz,
+  reply_message_id uuid REFERENCES public.messages(id) ON DELETE SET NULL,
+  outbound_provider_message_id text,
+  reply_sent_at timestamptz,
+  side_effects_completed_at timestamptz,
+  last_error_code text,
+  last_error_at timestamptz,
+  result jsonb,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (provider, provider_message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_ai_jobs_claim ON public.ai_message_jobs(status, available_at, created_at);
+ALTER TABLE public.ai_message_jobs ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.ai_message_jobs FROM anon, authenticated;
+
+CREATE TABLE IF NOT EXISTS public.ai_knowledge_cache (
+  cache_key text PRIMARY KEY,
+  knowledge_version text NOT NULL,
+  context text NOT NULL,
+  match_count integer NOT NULL,
+  expires_at timestamptz NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE public.ai_knowledge_cache ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.ai_knowledge_cache FROM anon, authenticated;
+CREATE INDEX IF NOT EXISTS idx_ai_knowledge_cache_expiry ON public.ai_knowledge_cache(expires_at);
+
+ALTER TABLE public.leads ADD COLUMN IF NOT EXISTS source_message_id uuid REFERENCES public.messages(id) ON DELETE SET NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS leads_source_message_unique ON public.leads(source_message_id) WHERE source_message_id IS NOT NULL;
+ALTER TABLE public.appointments ADD COLUMN IF NOT EXISTS idempotency_key text;
+CREATE UNIQUE INDEX IF NOT EXISTS appointments_idempotency_unique ON public.appointments(idempotency_key) WHERE idempotency_key IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS messages_provider_external_unique ON public.messages(provider, external_message_id) WHERE external_message_id IS NOT NULL;
+
+CREATE OR REPLACE FUNCTION public.ingest_and_enqueue_ai_message(
+  p_phone_number text, p_external_message_id text, p_provider text, p_message_type text,
+  p_content text, p_metadata jsonb, p_request_id text
+) RETURNS TABLE (customer jsonb, conversation jsonb, message jsonb, job jsonb, is_duplicate boolean, resumed_ai boolean)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE v_ingest record; v_message messages%ROWTYPE; v_job ai_message_jobs%ROWTYPE;
+BEGIN
+  SELECT * INTO v_ingest FROM ingest_whatsapp_message(p_phone_number,p_external_message_id,p_provider,p_message_type,p_content,p_metadata);
+  SELECT * INTO v_message FROM messages WHERE provider=p_provider AND external_message_id=p_external_message_id;
+  IF NOT v_ingest.is_duplicate AND (v_ingest.conversation->>'handling_mode') = 'ai' THEN
+    INSERT INTO ai_message_jobs(provider,provider_message_id,inbound_message_id,conversation_id,customer_id,request_id)
+    VALUES(p_provider,p_external_message_id,v_message.id,(v_ingest.conversation->>'id')::uuid,(v_ingest.customer->>'id')::uuid,p_request_id)
+    ON CONFLICT(provider,provider_message_id) DO NOTHING RETURNING * INTO v_job;
+  ELSE SELECT * INTO v_job FROM ai_message_jobs WHERE provider=p_provider AND provider_message_id=p_external_message_id; END IF;
+  RETURN QUERY SELECT v_ingest.customer,v_ingest.conversation,to_jsonb(v_message),to_jsonb(v_job),v_ingest.is_duplicate,v_ingest.resumed_ai;
+END; $$;
+
+CREATE OR REPLACE FUNCTION public.claim_ai_message_jobs(p_limit integer DEFAULT 5, p_max_attempts integer DEFAULT 5)
+RETURNS SETOF public.ai_message_jobs LANGUAGE plpgsql SECURITY DEFINER SET search_path=public AS $$
+BEGIN
+  RETURN QUERY UPDATE ai_message_jobs j SET status='processing', attempts=j.attempts+1, claimed_at=now(), updated_at=now()
+  WHERE j.id IN (SELECT id FROM ai_message_jobs
+    WHERE attempts < LEAST(GREATEST(p_max_attempts,1),20)
+      AND available_at<=now()
+      AND (status IN ('pending','failed','reply_sent') OR (status='processing' AND claimed_at < now() - interval '5 minutes'))
+    ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT LEAST(GREATEST(p_limit,1),20))
+  RETURNING j.*;
+END; $$;
+REVOKE ALL ON FUNCTION public.ingest_and_enqueue_ai_message(text,text,text,text,text,jsonb,text) FROM PUBLIC,anon,authenticated;
+REVOKE ALL ON FUNCTION public.claim_ai_message_jobs(integer,integer) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.ingest_and_enqueue_ai_message(text,text,text,text,text,jsonb,text) TO service_role;
+GRANT EXECUTE ON FUNCTION public.claim_ai_message_jobs(integer,integer) TO service_role;
+-- END synchronized migration 006_ai_message_jobs.sql
+
 -- BEGIN synchronized migration 007_structured_business_ai.sql
 -- Structured business data, governed AI context, and complete appointments.
 CREATE TABLE public.business_details (
@@ -730,6 +811,99 @@ INSERT INTO public.ai_rules (name, rule_key, description, instruction, category,
 ('Helpful contextual CTA', 'response_contextual_cta', 'Encourages a useful next step without reopening completed interactions.', 'End with one helpful, context-specific question or next step when the conversation can meaningfully continue. Do not add a CTA to opt-outs, human handoffs, terminal errors or completed actions.', 'response_style', 107, 'normal', true, true, false)
 ON CONFLICT (rule_key) DO UPDATE SET name=EXCLUDED.name, description=EXCLUDED.description, instruction=EXCLUDED.instruction, category=EXCLUDED.category, priority=EXCLUDED.priority, enforcement_level=EXCLUDED.enforcement_level, applies_to_ai_mode=EXCLUDED.applies_to_ai_mode, applies_during_human_takeover=EXCLUDED.applies_during_human_takeover, updated_at=now();
 -- END synchronized migration 009_ai_response_formatting.sql
+
+-- BEGIN synchronized migration 010_compact_ai_pipeline.sql
+CREATE EXTENSION IF NOT EXISTS vector;
+CREATE TABLE IF NOT EXISTS public.business_knowledge_embeddings(id uuid PRIMARY KEY DEFAULT uuid_generate_v4(),business_id uuid NOT NULL REFERENCES public.business_details(id) ON DELETE CASCADE,source_type text NOT NULL CHECK(source_type IN('service','plan','feature','faq','policy','business_info')),source_id uuid,title text NOT NULL,content text NOT NULL,metadata jsonb NOT NULL DEFAULT '{}',embedding vector(768),is_active boolean NOT NULL DEFAULT true,content_hash text,created_at timestamptz NOT NULL DEFAULT now(),updated_at timestamptz NOT NULL DEFAULT now());
+CREATE UNIQUE INDEX IF NOT EXISTS business_knowledge_source_unique ON public.business_knowledge_embeddings(source_type,source_id) WHERE source_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_business_knowledge_business ON public.business_knowledge_embeddings(business_id);CREATE INDEX IF NOT EXISTS idx_business_knowledge_source ON public.business_knowledge_embeddings(source_type,source_id);CREATE INDEX IF NOT EXISTS idx_business_knowledge_active ON public.business_knowledge_embeddings(business_id,is_active);
+CREATE INDEX IF NOT EXISTS idx_business_knowledge_embedding ON public.business_knowledge_embeddings USING ivfflat(embedding vector_cosine_ops) WITH(lists=100);
+ALTER TABLE public.business_knowledge_embeddings ENABLE ROW LEVEL SECURITY;REVOKE ALL ON public.business_knowledge_embeddings FROM anon,authenticated;
+ALTER TABLE public.ai_rules ADD COLUMN IF NOT EXISTS always_apply boolean NOT NULL DEFAULT false;
+ALTER TABLE public.ai_message_jobs DROP CONSTRAINT IF EXISTS ai_message_jobs_status_check;ALTER TABLE public.ai_message_jobs ADD CONSTRAINT ai_message_jobs_status_check CHECK(status IN('pending','processing','reply_sent','side_effects_completed','failed','superseded','merged','cancelled'));
+ALTER TABLE public.ai_message_jobs ADD COLUMN IF NOT EXISTS superseded_by_job_id uuid REFERENCES public.ai_message_jobs(id),ADD COLUMN IF NOT EXISTS merged_into_job_id uuid REFERENCES public.ai_message_jobs(id),ADD COLUMN IF NOT EXISTS skip_reason text;
+CREATE UNIQUE INDEX IF NOT EXISTS one_processing_job_per_conversation ON public.ai_message_jobs(conversation_id) WHERE status='processing';
+CREATE TABLE IF NOT EXISTS public.knowledge_index_jobs(id uuid PRIMARY KEY DEFAULT uuid_generate_v4(),source_type text NOT NULL,source_id uuid,operation text NOT NULL CHECK(operation IN('upsert','deactivate','reindex_business')),status text NOT NULL DEFAULT 'pending' CHECK(status IN('pending','processing','completed','failed')),attempts integer NOT NULL DEFAULT 0,last_error text,created_at timestamptz NOT NULL DEFAULT now(),updated_at timestamptz NOT NULL DEFAULT now());ALTER TABLE public.knowledge_index_jobs ENABLE ROW LEVEL SECURITY;REVOKE ALL ON public.knowledge_index_jobs FROM anon,authenticated;CREATE INDEX IF NOT EXISTS idx_knowledge_index_jobs_pending ON public.knowledge_index_jobs(status,created_at);
+CREATE OR REPLACE FUNCTION public.enqueue_knowledge_index_job() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=public AS $$ DECLARE kind text:=TG_ARGV[0];rid uuid;op text;BEGIN IF TG_OP='DELETE' THEN rid:=OLD.id;op:='deactivate';ELSE rid:=NEW.id;IF TG_TABLE_NAME='services' THEN op:=CASE WHEN NEW.status='active' THEN 'upsert' ELSE 'deactivate' END;ELSIF TG_TABLE_NAME='service_plans' THEN op:=CASE WHEN NEW.status='active' THEN 'upsert' ELSE 'deactivate' END;ELSE op:='upsert';END IF;END IF;INSERT INTO knowledge_index_jobs(source_type,source_id,operation)VALUES(kind,rid,op);RETURN COALESCE(NEW,OLD);END;$$;
+DROP TRIGGER IF EXISTS services_enqueue_knowledge ON public.services;CREATE TRIGGER services_enqueue_knowledge AFTER INSERT OR UPDATE OR DELETE ON public.services FOR EACH ROW EXECUTE FUNCTION public.enqueue_knowledge_index_job('service');DROP TRIGGER IF EXISTS plans_enqueue_knowledge ON public.service_plans;CREATE TRIGGER plans_enqueue_knowledge AFTER INSERT OR UPDATE OR DELETE ON public.service_plans FOR EACH ROW EXECUTE FUNCTION public.enqueue_knowledge_index_job('plan');DROP TRIGGER IF EXISTS features_enqueue_knowledge ON public.plan_features;CREATE TRIGGER features_enqueue_knowledge AFTER INSERT OR UPDATE OR DELETE ON public.plan_features FOR EACH ROW EXECUTE FUNCTION public.enqueue_knowledge_index_job('feature');
+CREATE OR REPLACE FUNCTION public.match_business_knowledge(query_embedding vector(768),match_business_id uuid,match_threshold float,match_count int,match_source_types text[] DEFAULT NULL) RETURNS TABLE(id uuid,source_type text,source_id uuid,title text,content text,metadata jsonb,similarity float) LANGUAGE sql STABLE AS $$ SELECT b.id,b.source_type,b.source_id,b.title,b.content,b.metadata,1-(b.embedding<=>query_embedding) FROM public.business_knowledge_embeddings b WHERE b.business_id=match_business_id AND b.is_active AND(match_source_types IS NULL OR b.source_type=ANY(match_source_types))AND 1-(b.embedding<=>query_embedding)>=match_threshold ORDER BY b.embedding<=>query_embedding LIMIT LEAST(match_count,8) $$;
+CREATE OR REPLACE FUNCTION public.claim_ai_message_jobs(p_limit integer DEFAULT 1,p_max_attempts integer DEFAULT 5) RETURNS SETOF public.ai_message_jobs LANGUAGE plpgsql SECURITY DEFINER SET search_path=public AS $$ BEGIN RETURN QUERY WITH conversation_candidates AS(SELECT DISTINCT ON(q.conversation_id) q.id,q.conversation_id,q.created_at FROM ai_message_jobs q WHERE q.attempts<LEAST(GREATEST(p_max_attempts,1),20) AND q.available_at<=now() AND(q.status IN('pending','failed','reply_sent')OR(q.status='processing' AND q.claimed_at<now()-interval '5 minutes'))AND NOT EXISTS(SELECT 1 FROM ai_message_jobs active WHERE active.conversation_id=q.conversation_id AND active.status='processing' AND active.id<>q.id) ORDER BY q.conversation_id,q.created_at DESC),locked_candidates AS(SELECT c.id,c.conversation_id,c.created_at FROM conversation_candidates c WHERE pg_try_advisory_xact_lock(hashtextextended(c.conversation_id::text,0)) ORDER BY c.created_at LIMIT LEAST(GREATEST(p_limit,1),3)),superseded AS(UPDATE ai_message_jobs old SET status='superseded',superseded_by_job_id=c.id,merged_into_job_id=c.id,skip_reason='newer_conversation_message',updated_at=now() FROM locked_candidates c WHERE old.conversation_id=c.conversation_id AND old.id<>c.id AND old.status='pending' AND old.created_at<c.created_at RETURNING old.id) UPDATE ai_message_jobs j SET status='processing',attempts=j.attempts+1,claimed_at=now(),updated_at=now() FROM locked_candidates c WHERE j.id=c.id AND(j.status IN('pending','failed','reply_sent')OR(j.status='processing' AND j.claimed_at<now()-interval '5 minutes')) RETURNING j.*;END;$$;
+-- END synchronized migration 010_compact_ai_pipeline.sql
+
+-- BEGIN synchronized migration 011_fix_conversation_job_claiming.sql
+-- Claim at most one job per conversation and serialize concurrent workers.
+CREATE OR REPLACE FUNCTION public.claim_ai_message_jobs(
+  p_limit integer DEFAULT 1,
+  p_max_attempts integer DEFAULT 5
+)
+RETURNS SETOF public.ai_message_jobs
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  RETURN QUERY
+  WITH conversation_candidates AS (
+    SELECT DISTINCT ON (q.conversation_id)
+      q.id,
+      q.conversation_id,
+      q.created_at
+    FROM public.ai_message_jobs q
+    WHERE q.attempts < LEAST(GREATEST(p_max_attempts, 1), 20)
+      AND q.available_at <= now()
+      AND (
+        q.status IN ('pending', 'failed', 'reply_sent')
+        OR (q.status = 'processing' AND q.claimed_at < now() - interval '5 minutes')
+      )
+      AND NOT EXISTS (
+        SELECT 1
+        FROM public.ai_message_jobs active
+        WHERE active.conversation_id = q.conversation_id
+          AND active.status = 'processing'
+          AND active.id <> q.id
+      )
+    ORDER BY q.conversation_id, q.created_at DESC
+  ),
+  locked_candidates AS (
+    SELECT c.id, c.conversation_id, c.created_at
+    FROM conversation_candidates c
+    WHERE pg_try_advisory_xact_lock(
+      hashtextextended(c.conversation_id::text, 0)
+    )
+    ORDER BY c.created_at
+    LIMIT LEAST(GREATEST(p_limit, 1), 3)
+  ),
+  superseded AS (
+    UPDATE public.ai_message_jobs old
+    SET
+      status = 'superseded',
+      superseded_by_job_id = c.id,
+      merged_into_job_id = c.id,
+      skip_reason = 'newer_conversation_message',
+      updated_at = now()
+    FROM locked_candidates c
+    WHERE old.conversation_id = c.conversation_id
+      AND old.id <> c.id
+      AND old.status = 'pending'
+      AND old.created_at < c.created_at
+    RETURNING old.id
+  )
+  UPDATE public.ai_message_jobs j
+  SET
+    status = 'processing',
+    attempts = j.attempts + 1,
+    claimed_at = now(),
+    updated_at = now()
+  FROM locked_candidates c
+  WHERE j.id = c.id
+    AND (
+      j.status IN ('pending', 'failed', 'reply_sent')
+      OR (j.status = 'processing' AND j.claimed_at < now() - interval '5 minutes')
+    )
+  RETURNING j.*;
+END;
+$$;
+-- END synchronized migration 011_fix_conversation_job_claiming.sql
 
 -- Bootstrap the first administrator after creating the user in Supabase Auth:
 -- INSERT INTO public.employees (user_id, email, display_name, role, status)

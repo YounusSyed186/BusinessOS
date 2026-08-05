@@ -64,7 +64,8 @@ class Logger {
     const sanitized: LogContext = {}
 
     for (const [key, value] of Object.entries(context)) {
-      if (sensitiveFields.some(field => key.toLowerCase().includes(field))) {
+      const safeUsageMetric = typeof value === 'number' && /^(estimatedInputTokenCount|inputTokens|outputTokens|totalTokens)$/i.test(key)
+      if (!safeUsageMetric && sensitiveFields.some(field => key.toLowerCase().includes(field))) {
         sanitized[key] = '***'
       } else if (typeof value === 'string') {
         sanitized[key] = this.sanitize(value)

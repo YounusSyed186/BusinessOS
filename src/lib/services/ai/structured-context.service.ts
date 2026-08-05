@@ -10,20 +10,19 @@ export function shouldSearchKnowledge(message: string) {
 
 export async function loadAIContext(conversationId: string, customerId: string) {
   const supabase = await createServiceSupabaseClient()
-  const [business, hours, closures, services, rules, customer, conversation, context, history] = await Promise.all([
-    supabase.from('business_details').select('*').maybeSingle(),
-    supabase.from('business_hours').select('*').order('day_of_week'),
-    supabase.from('business_closures').select('*').gte('closure_date', new Date().toISOString().slice(0,10)).order('closure_date').limit(30),
-    supabase.from('services').select('*,plans:service_plans(*,features:plan_features(*))').eq('status','active').eq('plans.status','active').order('display_order'),
-    supabase.from('ai_rules').select('id,name,rule_key,instruction,category,priority,enforcement_level').eq('is_active',true).eq('applies_to_ai_mode',true).order('priority'),
+  const [business, hours, closures, rules, customer, conversation, context, history] = await Promise.all([
+    supabase.from('business_details').select('id,business_name,short_description,primary_email,primary_phone,website_url,city,state,country,timezone,consultation_enabled').maybeSingle(),
+    supabase.from('business_hours').select('day_of_week,is_open,opens_at,closes_at').order('day_of_week'),
+    supabase.from('business_closures').select('closure_date,title,is_full_day,opens_at,closes_at').gte('closure_date', new Date().toISOString().slice(0,10)).order('closure_date').limit(7),
+    supabase.from('ai_rules').select('id,rule_key,instruction,category,priority,enforcement_level,always_apply').eq('is_active',true).eq('applies_to_ai_mode',true).order('priority'),
     supabase.from('customers').select('id,name,preferred_name,phone_number,email,name_verified').eq('id',customerId).single(),
     supabase.from('conversations').select('id,handling_mode,conversation_summary,detected_intent,customer_name_requested_at,customer_name_collected_at').eq('id',conversationId).single(),
-    supabase.from('conversation_context').select('*').eq('conversation_id',conversationId).maybeSingle(),
+    supabase.from('conversation_context').select('current_intent,collected_information,missing_information,unresolved_questions,appointment_draft').eq('conversation_id',conversationId).maybeSingle(),
     supabase.from('messages').select('id,sender_type,content,created_at').eq('conversation_id',conversationId).eq('is_intermediate',false).order('created_at',{ascending:false}).limit(20),
   ])
-  const failed = [business,hours,closures,services,rules,customer,conversation,context,history].find(result=>result.error)
+  const failed = [business,hours,closures,rules,customer,conversation,context,history].find(result=>result.error)
   if (failed?.error) throw new Error(`Structured AI context could not be loaded: ${failed.error.message}`)
-  return { business:business.data, hours:hours.data||[], closures:closures.data||[], services:services.data||[], rules:rules.data||[], customer:customer.data, conversation:conversation.data, context:context.data, history:(history.data||[]).reverse() }
+  return { business:business.data, hours:hours.data||[], closures:closures.data||[], services:[], rules:rules.data||[], customer:customer.data, conversation:conversation.data, context:context.data, history:(history.data||[]).reverse() }
 }
 
 export async function requestCustomerName(conversationId: string) {

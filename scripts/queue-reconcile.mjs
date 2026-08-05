@@ -1,0 +1,7 @@
+import{createClient}from'@supabase/supabase-js'
+const dry=process.argv.includes('--dry-run'),url=process.env.NEXT_PUBLIC_SUPABASE_URL,key=process.env.SUPABASE_SERVICE_ROLE_KEY;if(!url||!key)throw new Error('Supabase environment variables are required')
+const s=createClient(url,key),{data:jobs,error}=await s.from('ai_message_jobs').select('id,conversation_id,customer_id,inbound_message_id,created_at,messages(content,created_at)').eq('status','pending').order('created_at');if(error)throw error
+const groups=new Map;for(const job of jobs||[])groups.set(job.conversation_id,[...(groups.get(job.conversation_id)||[]),job])
+let merged=0,updates=0;const email=/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i
+for(const group of groups.values()){const latest=group.at(-1);for(const job of group){const value=job.messages?.content?.match(email)?.[0]?.toLowerCase();if(value){updates++;if(!dry)await s.from('customers').update({email:value}).eq('id',job.customer_id).is('email',null)}}for(const old of group.slice(0,-1)){merged++;if(!dry)await s.from('ai_message_jobs').update({status:'merged',merged_into_job_id:latest.id,superseded_by_job_id:latest.id,skip_reason:'backlog_reconciliation'}).eq('id',old.id)}}
+console.log(JSON.stringify({dryRun:dry,conversationsScanned:groups.size,pendingJobsFound:jobs?.length||0,jobsToRemainPending:groups.size,jobsToMerge:merged,jobsToSupersede:merged,customerRecordsThatWouldBeUpdated:updates},null,2))

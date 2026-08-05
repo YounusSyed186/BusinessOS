@@ -1,3 +1,4 @@
+import 'groq-sdk/shims/node'
 import Groq from 'groq-sdk'
 import { z } from 'zod'
 import { getAIPipelineConfig } from './pipeline-config'
@@ -9,11 +10,26 @@ export const AIResponseSchema = z.object({
   collected_customer_data: z.object({ name: z.string().optional(), email: z.string().optional(), phone: z.string().optional() }).default({}),
   customerName: z.object({ detected:z.boolean(), value:z.string().optional(), needsConfirmation:z.boolean().optional() }).optional(),
   contextUpdates: z.object({ collectedInformation:z.record(z.unknown()).optional(), missingInformation:z.array(z.string()).optional(), unresolvedQuestions:z.array(z.string()).optional() }).optional(),
-  requestedTool: z.object({ name:z.enum(['getBusinessDetails','getBusinessHours','getActiveServices','getServiceDetails','getServicePlans','getPlanDetails','comparePlans','getCustomerContext','updateCustomerName','getAppointmentAvailability','createAppointmentDraft','confirmAppointment','updateConversationContext','searchKnowledge','createLead','requestHumanHandoff']), arguments:z.record(z.unknown()) }).optional(),
+  requestedTool: z.object({ name:z.enum(['getBusinessDetails','getBusinessHours','getActiveServices','getServiceDetails','getServicePlans','getPlanDetails','comparePlans','getCustomerContext','updateCustomerName','getAppointmentAvailability','createAppointmentDraft','updateConversationContext','searchKnowledge','createLead','requestHumanHandoff']), arguments:z.record(z.unknown()) }).optional(),
   sourcesUsed: z.array(z.enum(['conversation','customer','business_details','business_hours','services','plans','appointments','knowledge'])).default([]),
 })
 export type AIResponse = z.infer<typeof AIResponseSchema>
 export interface AIGeneration { result: AIResponse; model: string; inputTokens?: number; outputTokens?: number }
+
+const intentAliases:Record<string,AIResponse['intent']>={general:'general_enquiry',greeting:'general_enquiry',list_all_services:'service_enquiry',service_details:'service_enquiry',pricing:'plan_enquiry',list_all_plans:'plan_enquiry',plan_comparison:'plan_enquiry',appointment:'appointment_booking',customer_support:'human_handoff',business_info:'business_information',handoff:'human_handoff'}
+const allowedSources=new Set(['conversation','customer','business_details','business_hours','services','plans','appointments','knowledge'])
+export function normalizeAIResponsePayload(value:unknown):unknown{
+  if(!value||typeof value!=='object'||Array.isArray(value))return value
+  const payload={...(value as Record<string,unknown>)}
+  if(typeof payload.reply!=='string'||!payload.reply.trim()){
+    const alias=['response','message','answer','text','content'].map(key=>payload[key]).find(item=>typeof item==='string'&&item.trim())
+    if(typeof alias==='string')payload.reply=alias
+  }
+  if(typeof payload.intent==='string'){const intent=payload.intent.trim().toLowerCase().replace(/[ -]+/g,'_');payload.intent=intentAliases[intent]||AIResponseSchema.shape.intent.safeParse(intent).success?intentAliases[intent]||intent:'unknown'}
+  if(Array.isArray(payload.sourcesUsed))payload.sourcesUsed=Array.from(new Set(payload.sourcesUsed.filter((source):source is string=>typeof source==='string'&&allowedSources.has(source))))
+  else payload.sourcesUsed=[]
+  return payload
+}
 
 export class AIService {
   private readonly groq: Groq
@@ -23,20 +39,18 @@ export class AIService {
     const apiKey = process.env.GROQ_API_KEY
     if (!apiKey) throw new Error('GROQ_API_KEY is not configured')
     this.groq = new Groq({ apiKey })
-    this.model = process.env.GROQ_MODEL || 'llama-3.3-70b-versatile'
+    this.model = process.env.GROQ_MODEL || 'llama-3.1-8b-instant'
   }
 
   async generateResponse(systemPrompt: string, conversationHistory: Array<{ role: 'user' | 'assistant'; content: string }>): Promise<AIGeneration> {
     const config = getAIPipelineConfig()
-    const completion = await withTimeout(this.groq.chat.completions.create({
-      messages: [{ role: 'system', content: systemPrompt }, ...conversationHistory], model: this.model,
-      temperature: 0.2, max_tokens: config.AI_MAX_OUTPUT_TOKENS, response_format: { type: 'json_object' },
-    }), config.AI_GENERATION_TIMEOUT_MS, 'AI generation')
+    let completion:any
+    for(let attempt=0;;attempt++){try{completion=await withTimeout(this.groq.chat.completions.create({messages:[{role:'system',content:systemPrompt},...conversationHistory],model:this.model,temperature:0.3,max_tokens:config.AI_MAX_OUTPUT_TOKENS,response_format:{type:'json_object'}}),config.AI_GENERATION_TIMEOUT_MS,'AI generation');break}catch(error:any){const status=error?.status||error?.response?.status;if(status===413)throw Object.assign(new Error('GROQ_REQUEST_TOO_LARGE'),{status});if(status!==429||attempt>=config.AI_MAX_RETRIES)throw error;const header=Number(error?.headers?.get?.('retry-after'));await new Promise(resolve=>setTimeout(resolve,Number.isFinite(header)&&header>0?header*1000:[2000,5000,10000][attempt]||10000))}}
     const content = completion.choices[0]?.message?.content
     if (!content) throw new Error('AI generation returned no content')
     let json: unknown
     try { json = JSON.parse(content) } catch { throw new Error('AI response was not valid JSON') }
-    const parsed = AIResponseSchema.safeParse(json)
+    const parsed = AIResponseSchema.safeParse(normalizeAIResponsePayload(json))
     if (!parsed.success) throw new Error(`AI response failed schema validation: ${parsed.error.issues.map(issue => issue.path.join('.')).join(',')}`)
     return { result: parsed.data, model: this.model, inputTokens: completion.usage?.prompt_tokens, outputTokens: completion.usage?.completion_tokens }
   }

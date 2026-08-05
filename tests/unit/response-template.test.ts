@@ -1,4 +1,4 @@
-import { appointmentConfirmationReply, appointmentDraftReply, customerNameRequest, hasStructuredResponseStyle } from '@/lib/services/ai/response-template.service'
+import { appendCustomerNameRequest, appointmentBookedReply, appointmentDraftReply, customerNameRequest, ensureResponseEmoji, hasStructuredResponseStyle, isGreetingOnlyMessage } from '@/lib/services/ai/response-template.service'
 
 const rules = [{ category: 'response_style', rule_key: 'response_adaptive_structure' }]
 
@@ -6,19 +6,41 @@ describe('deterministic AI response templates', () => {
   test('uses structured formatting only when an active formatting rule was loaded', () => {
     expect(hasStructuredResponseStyle(rules)).toBe(true)
     expect(hasStructuredResponseStyle([])).toBe(false)
-    expect(customerNameRequest(rules)).toContain('👋')
-    expect(customerNameRequest([])).not.toContain('👋')
+    expect(customerNameRequest(rules, 'Ava', 'Acme')).toContain('👋')
+    expect(customerNameRequest(rules, 'Ava', 'Acme')).toContain("I'm Ava, the AI assistant for Acme.")
+    expect(customerNameRequest(rules, 'Ava', 'Acme')).toContain('services, plans, pricing, and appointments')
+    expect(customerNameRequest([], 'Ava', 'Acme')).not.toContain('👋')
+    expect(customerNameRequest([], 'Ava', 'Acme')).toContain('connect you with our team when needed')
   })
 
-  test('formats appointment review with WhatsApp headings and bullets', () => {
-    const reply = appointmentDraftReply(rules, { readyForConfirmation: true, missingInformation: [], draft: { requested_service_name: 'SEO', preferred_date: '2026-08-08', preferred_time: '10:00', timezone: 'Asia/Kolkata', customer_name: 'Rahul', requirement_summary: 'Site audit' } }, '')
-    expect(reply).toContain('*Appointment summary*')
+  test('answers first and appends one brief name request for substantive first messages', () => {
+    const reply = appendCustomerNameRequest('Our plans start at ₹1,000.', rules)
+    expect(reply).toContain('Our plans start at ₹1,000.')
+    expect(reply).toContain('anytime you choose to share it')
+    expect(reply).not.toContain('personal AI assistant')
+  })
+
+  test('recognizes greeting-only messages without treating questions as greetings', () => {
+    expect(isGreetingOnlyMessage('Hey!')).toBe(true)
+    expect(isGreetingOnlyMessage('Good morning')).toBe(true)
+    expect(isGreetingOnlyMessage('Hi, what plans do you have?')).toBe(false)
+  })
+
+  test('guarantees one relevant emoji when the active style requests structured responses', () => {
+    expect(ensureResponseEmoji('Our plans start at ₹1,000.', 'plan_enquiry', rules)).toBe('💰 Our plans start at ₹1,000.')
+    expect(ensureResponseEmoji('💰 Our plans start at ₹1,000.', 'plan_enquiry', rules)).toBe('💰 Our plans start at ₹1,000.')
+    expect(ensureResponseEmoji('Our plans start at ₹1,000.', 'plan_enquiry', [])).toBe('Our plans start at ₹1,000.')
+  })
+
+  test('formats an immediately booked appointment without requesting confirmation', () => {
+    const reply = appointmentDraftReply(rules, { booked: true, missingInformation: [], appointment: { requested_service_name: 'SEO', appointment_date: '2026-08-08', start_time: '10:00', timezone: 'Asia/Kolkata' } }, '')
+    expect(reply).toContain('*Appointment details*')
     expect(reply).toContain('• Service: SEO')
-    expect(reply).toContain('Would you like me to confirm')
+    expect(reply).not.toContain('?')
   })
 
   test('does not reopen a completed appointment confirmation', () => {
-    const reply = appointmentConfirmationReply(rules, { appointment_date: '2026-08-08', start_time: '10:00', timezone: 'Asia/Kolkata' })
+    const reply = appointmentBookedReply(rules, { appointment_date: '2026-08-08', start_time: '10:00', timezone: 'Asia/Kolkata' })
     expect(reply).toContain('✅')
     expect(reply).not.toContain('?')
   })

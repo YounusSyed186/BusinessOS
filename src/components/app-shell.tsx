@@ -58,13 +58,13 @@ export function AppShell({ userEmail, role, children }: { userEmail: string; rol
     <a href="#main-content" className="skip-link">Skip to content</a>
     <aside className="fixed inset-y-0 left-0 z-40 hidden w-64 flex-col border-r border-[var(--border)] bg-[var(--surface)] lg:flex">
       <Brand />
-      <div className="mx-3 mt-2 rounded-xl border border-[var(--border)] bg-[var(--surface-raised)] p-2">
+      {/* <div className="mx-3 mt-2 rounded-xl border border-[var(--border)] bg-[var(--surface-raised)] p-2">
         <button className="flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left hover:bg-[var(--muted)]">
           <span className="grid h-8 w-8 place-items-center rounded-lg bg-[var(--primary)] text-sm font-bold text-white">B</span>
           <span className="min-w-0 flex-1"><span className="block truncate text-sm font-semibold">Business workspace</span><span className="block text-xs text-[var(--text-muted)]">AI operations</span></span>
           <ChevronDown className="h-4 w-4 text-[var(--text-muted)]" />
         </button>
-      </div>
+      </div> */}
       <Nav items={availableNavigation} pathname={pathname} onNavigate={() => undefined} />
       <div className="m-3 mt-auto rounded-2xl bg-[linear-gradient(145deg,#172554,#312e81)] p-4 text-white shadow-lg">
         <div className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-indigo-200"><Sparkles className="h-4 w-4" /> AI workspace</div>

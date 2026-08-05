@@ -17,6 +17,14 @@ const classifications:Array<[RegExp,ProcessingOperationType,ProcessingStatus]>=[
 export function classifyProcessingOperation(message:string,usesKnowledge:boolean):{type:ProcessingOperationType;status:ProcessingStatus;mayBeSlow:boolean}{if(usesKnowledge)return{type:'knowledge_search',status:'searching_knowledge',mayBeSlow:true};for(const [pattern,type,status] of classifications)if(pattern.test(message))return{type,status,mayBeSlow:false};return{type:'ai_generation',status:'thinking',mayBeSlow:false}}
 export function selectProcessingMessage(status:ProcessingStatus,operationId:string){const choices=templates[status];let hash=0;for(const char of operationId)hash=(hash*31+char.charCodeAt(0))>>>0;return choices[hash%choices.length]}
 
+export async function raceProcessingWork<T>(work:Promise<T>,delayMs:number):Promise<{completed:true;value:T}|{completed:false}>{
+ let timer:ReturnType<typeof setTimeout>|undefined
+ const delayed=new Promise<{completed:false}>(resolve=>{timer=setTimeout(()=>resolve({completed:false}),delayMs)})
+ const result=await Promise.race([work.then(value=>({completed:true as const,value})),delayed])
+ if(result.completed&&timer)clearTimeout(timer)
+ return result
+}
+
 export async function startProcessingOperation(input:{conversationId:string;customerId:string;inboundMessageId:string;operationType:ProcessingOperationType;metadata?:Record<string,unknown>}){
  const s=await createServiceSupabaseClient();const existing=await s.from('ai_processing_operations').select('*').eq('inbound_message_id',input.inboundMessageId).order('created_at',{ascending:false}).limit(1).maybeSingle();if(existing.data){if(existing.data.status==='failed'||existing.data.status==='timed_out')await s.from('ai_processing_operations').update({status:'processing',started_at:new Date().toISOString(),completed_at:null,error_message:null}).eq('id',existing.data.id);return{...existing.data,status:'processing'}}
  const {data,error}=await s.from('ai_processing_operations').insert({conversation_id:input.conversationId,customer_id:input.customerId,inbound_message_id:input.inboundMessageId,operation_type:input.operationType,status:'processing',started_at:new Date().toISOString(),metadata:input.metadata||{}}).select().single()
