@@ -7,7 +7,11 @@ export interface AppointmentData {
   appointmentDate: string
   startTime: string
   endTime: string
-  notes?: string
+  customerName: string; customerPhone: string; customerEmail?: string; serviceId?: string; planId?: string
+  appointmentType: 'consultation'|'discovery_call'|'project_discussion'|'support'|'follow_up'|'other'
+  meetingMode: 'online'|'phone'|'in_person'; timezone:string; requirementSummary:string; chatSummary?:string
+  confirmationMessageId?:string; requestedServiceName?:string; customerNotes?:string
+  idempotencyKey?:string
 }
 
 export class AppointmentService {
@@ -16,18 +20,17 @@ export class AppointmentService {
    */
   async createAppointment(userId: string | undefined, appointmentData: AppointmentData): Promise<any> {
     const supabase = await createServiceSupabaseClient()
+    if(appointmentData.idempotencyKey){const {data:existing}=await supabase.from('appointments').select('*').eq('idempotency_key',appointmentData.idempotencyKey).maybeSingle();if(existing)return existing}
 
     // Check for double booking
-    const hasConflict = await this.checkAvailability(
+    const availability = await this.validateAvailability(
       userId,
       appointmentData.appointmentDate,
       appointmentData.startTime,
       appointmentData.endTime
     )
 
-    if (hasConflict) {
-      throw new Error('This time slot is already booked')
-    }
+    if (!availability.available) throw new Error(`${availability.reason}. Available alternatives: ${availability.alternatives.join(', ')||'none that day'}`)
 
     const { data: appointment, error } = await supabase
       .from('appointments')
@@ -37,11 +40,15 @@ export class AppointmentService {
         customer_id: appointmentData.customerId,
         conversation_id: appointmentData.conversationId,
         title: appointmentData.title,
+        customer_name:appointmentData.customerName,customer_phone:appointmentData.customerPhone,customer_email:appointmentData.customerEmail||null,
+        service_id:appointmentData.serviceId||null,plan_id:appointmentData.planId||null,appointment_type:appointmentData.appointmentType,meeting_mode:appointmentData.meetingMode,
+        timezone:appointmentData.timezone,requirement_summary:appointmentData.requirementSummary,chat_summary:appointmentData.chatSummary||null,
+        confirmation_message_id:appointmentData.confirmationMessageId||null,requested_service_name:appointmentData.requestedServiceName||null,customer_notes:appointmentData.customerNotes||null,
+        idempotency_key:appointmentData.idempotencyKey||null,
         appointment_date: appointmentData.appointmentDate,
         start_time: appointmentData.startTime,
         end_time: appointmentData.endTime,
-        status: 'scheduled',
-        notes: appointmentData.notes,
+        status: 'confirmed', confirmed_at:new Date().toISOString(),
       })
       .select()
       .single()
@@ -84,7 +91,7 @@ export class AppointmentService {
       const startTime = updates.start_time || existing.start_time
       const endTime = updates.end_time || existing.end_time
 
-      const hasConflict = await this.checkAvailability(
+      const availability = await this.validateAvailability(
         userId,
         appointmentDate,
         startTime,
@@ -92,7 +99,7 @@ export class AppointmentService {
         appointmentId
       )
 
-      if (hasConflict) {
+      if (!availability.available) {
         throw new Error('This time slot conflicts with another appointment')
       }
     }
@@ -218,21 +225,32 @@ export class AppointmentService {
   /**
    * Check availability for a time slot
    */
-  private async checkAvailability(
+  async validateAvailability(
     userId: string | undefined,
     date: string,
     startTime: string,
     endTime: string,
     excludeAppointmentId?: string
-  ): Promise<boolean> {
+  ): Promise<{available:boolean;reason:string;alternatives:string[]}> {
     const supabase = await createServiceSupabaseClient()
+
+    const today=new Date(); today.setHours(0,0,0,0); const requested=new Date(`${date}T00:00:00`)
+    if(Number.isNaN(requested.valueOf())||requested<today) return {available:false,reason:'Appointments cannot be booked in the past',alternatives:[]}
+    const [{data:hours},{data:closure}]=await Promise.all([
+      supabase.from('business_hours').select('is_open,opens_at,closes_at').eq('day_of_week',requested.getDay()).maybeSingle(),
+      supabase.from('business_closures').select('is_full_day,opens_at,closes_at').eq('closure_date',date).maybeSingle(),
+    ])
+    if(closure?.is_full_day) return {available:false,reason:'The business is closed on this date',alternatives:[]}
+    const opens=closure?.opens_at||hours?.opens_at, closes=closure?.closes_at||hours?.closes_at
+    if(!hours?.is_open||!opens||!closes) return {available:false,reason:'The business is closed on this day',alternatives:[]}
+    if(startTime<opens||endTime>closes) return {available:false,reason:'The requested time is outside business hours',alternatives:await this.getAvailableSlots(userId||'',date,this.timeToMinutes(endTime)-this.timeToMinutes(startTime))}
 
     let query = supabase
       .from('appointments')
       .select('id')
       .eq('appointment_date', date)
-      .eq('status', 'scheduled')
-      .or(`and(start_time.lte.${startTime},end_time.gte.${startTime}),and(start_time.lte.${endTime},end_time.gte.${endTime})`)
+      .in('status', ['pending','confirmed','rescheduled'])
+      .lt('start_time',endTime).gt('end_time',startTime)
 
     if (excludeAppointmentId) {
       query = query.neq('id', excludeAppointmentId)
@@ -240,7 +258,8 @@ export class AppointmentService {
 
     const { data: conflicts } = await query
 
-    return (conflicts?.length || 0) > 0
+    const available=(conflicts?.length||0)===0
+    return {available,reason:available?'Available':'This time slot conflicts with another appointment',alternatives:available?[]:await this.getAvailableSlots(userId||'',date,this.timeToMinutes(endTime)-this.timeToMinutes(startTime))}
   }
 
   /**
@@ -249,23 +268,10 @@ export class AppointmentService {
   async getAvailableSlots(userId: string, date: string, durationMinutes: number = 60): Promise<string[]> {
     const supabase = await createServiceSupabaseClient()
 
-    // Get business hours config
-    const { data: settings } = await supabase
-      .from('business_settings')
-      .select('business_hours_config')
-      .single()
-
-    // Default business hours: 9 AM to 5 PM
-    const businessHours = settings?.business_hours_config || {
-      start: '09:00',
-      end: '17:00',
-      days: [1, 2, 3, 4, 5], // Monday to Friday
-    }
-
-    // Check if date is a business day
     const dateObj = new Date(date)
     const dayOfWeek = dateObj.getDay()
-    if (!businessHours.days.includes(dayOfWeek)) {
+    const [{data:hours},{data:closure}]=await Promise.all([supabase.from('business_hours').select('*').eq('day_of_week',dayOfWeek).maybeSingle(),supabase.from('business_closures').select('*').eq('closure_date',date).maybeSingle()])
+    if (!hours?.is_open||closure?.is_full_day) {
       return []
     }
 
@@ -274,14 +280,13 @@ export class AppointmentService {
       .from('appointments')
       .select('start_time, end_time')
       .eq('appointment_date', date)
-      .eq('status', 'scheduled')
+      .in('status', ['pending','confirmed','rescheduled'])
 
     // Generate available slots
     const slots: string[] = []
-    const startHour = parseInt(businessHours.start.split(':')[0])
-    const startMinute = parseInt(businessHours.start.split(':')[1])
-    const endHour = parseInt(businessHours.end.split(':')[0])
-    const endMinute = parseInt(businessHours.end.split(':')[1])
+    const opening=closure?.opens_at||hours.opens_at, closing=closure?.closes_at||hours.closes_at
+    const startHour = parseInt(opening.split(':')[0]), startMinute=parseInt(opening.split(':')[1])
+    const endHour = parseInt(closing.split(':')[0]), endMinute=parseInt(closing.split(':')[1])
 
     let currentTime = startHour * 60 + startMinute
     const endTime = endHour * 60 + endMinute

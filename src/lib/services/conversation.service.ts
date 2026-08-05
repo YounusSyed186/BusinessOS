@@ -2,7 +2,6 @@ import { createServerSupabaseClient, createServiceSupabaseClient } from '@/lib/s
 import { AIOrchestrator } from '@/lib/services/ai/orchestrator.service'
 import { IWhatsAppProvider, IncomingMessage } from '@/lib/services/whatsapp/provider.interface'
 import { LeadService } from '@/lib/services/lead.service'
-import { AppointmentService } from '@/lib/services/appointment.service'
 import { logger } from '@/lib/utils/logger'
 import { humanTakeoverDeadline } from '@/lib/conversation-handling'
 
@@ -10,13 +9,11 @@ export class ConversationService {
   private aiOrchestrator: AIOrchestrator
   private whatsappProvider: IWhatsAppProvider
   private leadService: LeadService
-  private appointmentService: AppointmentService
 
   constructor(whatsappProvider: IWhatsAppProvider) {
     this.whatsappProvider = whatsappProvider
     this.aiOrchestrator = new AIOrchestrator()
     this.leadService = new LeadService()
-    this.appointmentService = new AppointmentService()
   }
 
   /**
@@ -117,6 +114,7 @@ export class ConversationService {
         supabase.from('business_settings').select('*').single(),
         supabase.from('profiles').select('*').single(),
         supabase.from('messages').select('*').eq('conversation_id', conversation.id)
+          .eq('is_intermediate', false)
           .order('created_at', { ascending: false }).limit(20),
       ])
       if (settingsResult.error) throw new Error(`Failed to load business settings: ${settingsResult.error.message}`)
@@ -197,24 +195,8 @@ export class ConversationService {
         }
       }
 
-      // Book appointment if requested
-      if (aiResponse.should_book_appointment) {
-        try {
-          log.info('AI detected appointment request', { 
-            conversationId: conversation.id,
-            customerId: customer.id,
-          })
-          const appointmentDetails = this.extractAppointmentDetails(aiResponse, customer.id, conversation.id)
-          if (appointmentDetails) {
-            await this.appointmentService.createAppointment(undefined, appointmentDetails)
-          }
-        } catch (error) {
-          log.error('Error creating appointment from AI response', error, { 
-            conversationId: conversation.id,
-            customerId: customer.id,
-          })
-        }
-      }
+      // Appointment intent is retained in conversation context. Only explicit confirmation
+      // may call the validated appointment service; never create placeholder bookings here.
 
       // Send AI response
       if (aiResponse.reply) {
@@ -306,32 +288,6 @@ export class ConversationService {
     })
 
     logger.info('Handoff completed successfully', { conversationId })
-  }
-
-  /**
-   * Extract appointment details from AI response
-   */
-  private extractAppointmentDetails(aiResponse: any, customerId: string, conversationId: string): any | null {
-    // This is a simplified version - in production, you'd parse the AI response more intelligently
-    // For now, we'll create a placeholder that can be enhanced
-    if (!aiResponse.should_book_appointment) {
-      return null
-    }
-
-    // Default to tomorrow at 10 AM if no specific date/time provided
-    const tomorrow = new Date()
-    tomorrow.setDate(tomorrow.getDate() + 1)
-    const appointmentDate = tomorrow.toISOString().split('T')[0]
-
-    return {
-      customerId,
-      conversationId,
-      title: 'Appointment',
-      appointmentDate,
-      startTime: '10:00',
-      endTime: '11:00',
-      notes: `AI detected appointment request: ${aiResponse.intent}`,
-    }
   }
 
   /**

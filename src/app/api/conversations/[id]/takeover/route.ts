@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { createServerSupabaseClient } from '@/lib/supabase/server'
 import { humanTakeoverDeadline } from '@/lib/conversation-handling'
+import {maybeUpdateConversationSummary} from '@/lib/services/ai/conversation-summary.service'
 
 export async function POST(
   request: Request,
@@ -50,6 +51,7 @@ export async function POST(
       description: 'Human took over the conversation',
       actor_type: 'human',
     })
+    await maybeUpdateConversationSummary(params.id,'human_takeover_started')
 
     return NextResponse.json({ success: true, data: updatedConversation })
   } catch (error) {

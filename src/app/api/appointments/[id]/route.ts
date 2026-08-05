@@ -19,7 +19,7 @@ export async function GET(
       .select(`
         *,
         customer:customers(*),
-        conversation:conversations(*)
+        conversation:conversations(*), service:services(name), plan:service_plans(name), assigned_employee:employees(display_name)
       `)
       .eq('id', params.id)
       .single()
@@ -48,11 +48,13 @@ export async function PUT(
 
     const body = await request.json()
     const validatedData = updateAppointmentSchema.parse(body)
+    const lifecycle = validatedData.status === 'cancelled' ? {cancelled_at:new Date().toISOString()} : validatedData.status === 'completed' ? {completed_at:new Date().toISOString()} : validatedData.status === 'confirmed' ? {confirmed_at:new Date().toISOString()} : {}
 
     const { data: appointment, error } = await supabase
       .from('appointments')
       .update({
         ...validatedData,
+        ...lifecycle,
         updated_by: user.id,
         updated_at: new Date().toISOString(),
       })

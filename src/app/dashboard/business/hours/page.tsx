@@ -1,0 +1,2 @@
+import {ResourcePage} from '@/components/resource-page'
+export default function Page(){return <ResourcePage title="Business hours" endpoint="/api/admin/hours" collectionKey="hours" columns={['day_of_week','is_open','opens_at','closes_at']} fields={[{name:'day_of_week',label:'Day (0 Sunday – 6 Saturday)',type:'number',required:true},{name:'is_open',label:'Open',options:['true','false']},{name:'opens_at',label:'Opens',type:'time'},{name:'closes_at',label:'Closes',type:'time'}]} canDelete={false}/>}

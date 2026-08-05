@@ -14,6 +14,10 @@ const schema = z.object({
   AI_GENERATION_TIMEOUT_MS: integer(12000, 1000, 60000),
   WHATSAPP_SEND_TIMEOUT_MS: integer(8000, 1000, 30000),
   AI_SIDE_EFFECT_TIMEOUT_MS: integer(5000, 500, 30000),
+  AI_INTERMEDIATE_MESSAGE_DELAY_MS: integer(1500, 500, 10000),
+  AI_EXTENDED_PROGRESS_DELAY_MS: integer(18000, 10000, 60000),
+  AI_APPOINTMENT_LOOKUP_TIMEOUT_MS: integer(10000, 1000, 30000),
+  AI_EXTERNAL_INTEGRATION_TIMEOUT_MS: integer(15000, 1000, 60000),
   AI_JOB_MAX_ATTEMPTS: integer(5, 1, 20),
 })
 
@@ -24,4 +28,3 @@ export function getAIPipelineConfig(): AIPipelineConfig {
   cached ||= schema.parse(process.env)
   return cached
 }
-

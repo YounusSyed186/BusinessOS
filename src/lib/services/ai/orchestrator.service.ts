@@ -70,15 +70,15 @@ export class AIOrchestrator {
       })
       return {
         reply: 'I could not complete that request. I will connect you with the team.',
-        intent: 'handoff_request',
+        intent: 'human_handoff',
         confidence: 0,
         should_handoff: true,
         should_create_lead: false,
         should_book_appointment: false,
-        collected_customer_data: {},
+        collected_customer_data: {}, sourcesUsed: [],
       }
     }
-    return parsed.data
+    return { ...parsed.data, intent: parsed.data.intent === 'general' ? 'general_enquiry' : 'unknown', sourcesUsed: [] }
   }
 
   async processDocument(

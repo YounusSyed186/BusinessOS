@@ -4,9 +4,13 @@ import { getAIPipelineConfig } from './pipeline-config'
 import { withTimeout } from './pipeline-timing'
 
 export const AIResponseSchema = z.object({
-  reply: z.string().trim().min(1), intent: z.string().default('general'), confidence: z.number().min(0).max(1).default(0.5),
+  reply: z.string().trim().min(1), intent: z.enum(['general_enquiry','business_information','service_enquiry','plan_enquiry','lead_capture','appointment_booking','appointment_change','human_handoff','unknown']).default('unknown'), confidence: z.number().min(0).max(1).default(0.5),
   should_handoff: z.boolean().default(false), should_create_lead: z.boolean().default(false), should_book_appointment: z.boolean().default(false),
   collected_customer_data: z.object({ name: z.string().optional(), email: z.string().optional(), phone: z.string().optional() }).default({}),
+  customerName: z.object({ detected:z.boolean(), value:z.string().optional(), needsConfirmation:z.boolean().optional() }).optional(),
+  contextUpdates: z.object({ collectedInformation:z.record(z.unknown()).optional(), missingInformation:z.array(z.string()).optional(), unresolvedQuestions:z.array(z.string()).optional() }).optional(),
+  requestedTool: z.object({ name:z.enum(['getBusinessDetails','getBusinessHours','getActiveServices','getServiceDetails','getServicePlans','getPlanDetails','comparePlans','getCustomerContext','updateCustomerName','getAppointmentAvailability','createAppointmentDraft','confirmAppointment','updateConversationContext','searchKnowledge','createLead','requestHumanHandoff']), arguments:z.record(z.unknown()) }).optional(),
+  sourcesUsed: z.array(z.enum(['conversation','customer','business_details','business_hours','services','plans','appointments','knowledge'])).default([]),
 })
 export type AIResponse = z.infer<typeof AIResponseSchema>
 export interface AIGeneration { result: AIResponse; model: string; inputTokens?: number; outputTokens?: number }

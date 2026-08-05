@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { createServerSupabaseClient } from '@/lib/supabase/server'
 import { createAppointmentSchema, updateAppointmentSchema, paginationSchema } from '@/lib/utils/validation'
+import {AppointmentService} from '@/lib/services/appointment.service'
 
 export async function GET(request: Request) {
   try {
@@ -20,13 +21,17 @@ export async function GET(request: Request) {
     const from = (page - 1) * limit
     const to = from + limit - 1
 
-    const { data: appointments, error, count } = await supabase
+    let query = supabase
       .from('appointments')
       .select(`
         *,
         customer:customers(*),
-        conversation:conversations(*)
+        conversation:conversations(*), service:services(name), plan:service_plans(name), assigned_employee:employees(display_name)
       `, { count: 'exact' })
+    for(const [key,column] of [['status','status'],['service','service_id'],['appointment_type','appointment_type'],['meeting_mode','meeting_mode'],['assigned_employee','assigned_employee_id']] as const){const value=searchParams.get(key);if(value)query=query.eq(column,value)}
+    const date=searchParams.get('date');if(date)query=query.eq('appointment_date',date)
+    const search=searchParams.get('search');if(search)query=query.or(`customer_name.ilike.%${search}%,customer_phone.ilike.%${search}%,requested_service_name.ilike.%${search}%,requirement_summary.ilike.%${search}%`)
+    const { data: appointments, error, count } = await query
       .order('appointment_date', { ascending: false })
       .order('start_time', { ascending: false })
       .range(from, to)
@@ -86,28 +91,8 @@ export async function POST(request: Request) {
       return NextResponse.json({ success: false, error: 'Conversation not found' }, { status: 404 })
     }
 
-    const { data: appointment, error } = await supabase
-      .from('appointments')
-      .insert({
-        created_by: user.id,
-        updated_by: user.id,
-        ...validatedData,
-      })
-      .select()
-      .single()
-
-    if (error) {
-      return NextResponse.json({ success: false, error: error.message }, { status: 500 })
-    }
-
-    // Log activity
-    await supabase.from('conversation_activity').insert({
-      conversation_id: validatedData.conversation_id,
-      actor_user_id: user.id,
-      activity_type: 'appointment_created',
-      description: `Appointment created: ${validatedData.title}`,
-      actor_type: 'employee',
-    })
+    const [{data:customerDetails},{data:business}]=await Promise.all([supabase.from('customers').select('name,phone_number').eq('id',validatedData.customer_id).single(),supabase.from('business_details').select('timezone').maybeSingle()])
+    const appointment=await new AppointmentService().createAppointment(user.id,{customerId:validatedData.customer_id,conversationId:validatedData.conversation_id,title:validatedData.title,appointmentDate:validatedData.appointment_date,startTime:validatedData.start_time,endTime:validatedData.end_time,customerName:validatedData.customer_name||customerDetails?.name||'Unknown',customerPhone:validatedData.customer_phone||customerDetails?.phone_number||'Unknown',customerEmail:validatedData.customer_email||undefined,serviceId:validatedData.service_id||undefined,planId:validatedData.plan_id||undefined,appointmentType:validatedData.appointment_type,meetingMode:validatedData.meeting_mode,timezone:validatedData.timezone||business?.timezone||'UTC',requirementSummary:validatedData.requirement_summary||validatedData.title,chatSummary:validatedData.chat_summary})
 
     return NextResponse.json({ success: true, data: appointment }, { status: 201 })
   } catch (error) {

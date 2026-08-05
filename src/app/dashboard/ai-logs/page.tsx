@@ -1,0 +1,2 @@
+import {ResourcePage} from '@/components/resource-page'
+export default function Page(){return <ResourcePage title="AI execution logs" endpoint="/api/admin/ai-logs" collectionKey="ai_logs" columns={['created_at','intent','confidence','response_status','model_name','latency_ms']} fields={[]} canDelete={false} canEdit={false} emptyMessage="AI executions will appear here after messages are processed."/>}
