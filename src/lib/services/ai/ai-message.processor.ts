@@ -116,8 +116,22 @@ export async function processQueuedAIMessage(job: JobRow): Promise<void> {
       if(modelPersisted.updatedEmail)structured.customer.email=modelPersisted.email
       const capturedInformation={...(structured.context?.collected_information||{}),...(result.contextUpdates?.collectedInformation||{}),...(directPersisted.updatedName||modelPersisted.updatedName?{customer_name:directPersisted.name||modelPersisted.name}:{}),...(directPersisted.updatedEmail||modelPersisted.updatedEmail?{customer_email:directPersisted.email||modelPersisted.email}:{})}
       result={...result,contextUpdates:{...result.contextUpdates,collectedInformation:capturedInformation}}
-      const requestedTool=result.requestedTool
+      const requestedTool=result.requestedTool||inferAppointmentDraftTool(result, messageResult.data.content)
       if(requestedTool&&['createAppointmentDraft','getAppointmentAvailability'].includes(requestedTool.name)){
+        if (requestedTool.name === 'createAppointmentDraft') {
+          const args = (requestedTool.arguments || {}) as Record<string, any>
+          const required = ['preferred_date', 'preferred_time', 'requested_service_name', 'requirement_summary']
+          const missing = required.filter(field => !args[field])
+          if (missing.length > 0) {
+            const heuristics = extractAppointmentDetailsHeuristically(messageResult.data.content, result.reply)
+            for (const field of missing) {
+              if (heuristics[field]) {
+                args[field] = heuristics[field]
+              }
+            }
+          }
+          requestedTool.arguments = args
+        }
         const toolWork=executeRequestedTool({name:requestedTool.name,arguments:requestedTool.arguments,customerId:job.customer_id,conversationId:job.conversation_id,inboundMessageId:job.inbound_message_id,currentMessage:messageResult.data.content})
         const toolStatus=requestedTool.name==='getAppointmentAvailability'?'checking_availability' as const:'preparing_appointment' as const
         try{let toolResult:Record<string,any>;if(toolStatus){if(requestedTool.name==='createAppointmentDraft')await supabase.from('ai_processing_operations').update({operation_type:'appointment_creation'}).eq('id',operation.id);const raced=await raceProcessingWork(toolWork,config.AI_INTERMEDIATE_MESSAGE_DELAY_MS);if(raced.completed)toolResult=raced.value as Record<string,any>;else{await sendIntermediateMessage({operationId:operation.id,conversationId:job.conversation_id,customerId:job.customer_id,inboundMessageId:job.inbound_message_id,providerName:job.provider,provider,to:customer.phone_number,status:toolStatus});toolResult=await toolWork as Record<string,any>}}else toolResult=await toolWork as Record<string,any>
@@ -166,9 +180,89 @@ export async function processQueuedAIMessage(job: JobRow): Promise<void> {
 async function processSideEffects(job: JobRow, result: AIResponse) {
   const supabase = await createServiceSupabaseClient()
   const timeout = getAIPipelineConfig().AI_SIDE_EFFECT_TIMEOUT_MS
-  if (result.should_create_lead) {await measureStage('create_or_update_lead', () => withTimeout(Promise.resolve(supabase.from('leads').upsert({ customer_id: job.customer_id, conversation_id: job.conversation_id, source: 'whatsapp', notes: `AI detected lead intent: ${result.intent}`, source_message_id: job.inbound_message_id }, { onConflict: 'source_message_id' })).then(response => { if (response.error) throw response.error }), timeout, 'Lead processing'), { requestId: job.request_id, provider: job.provider, conversationId: job.conversation_id, messageId: job.inbound_message_id });await maybeUpdateConversationSummary(job.conversation_id,'lead_created')}
+  if (result.should_create_lead) {await measureStage('create_or_update_lead', () => withTimeout(createOrUpdateLead(supabase,job,result), timeout, 'Lead processing'), { requestId: job.request_id, provider: job.provider, conversationId: job.conversation_id, messageId: job.inbound_message_id });await maybeUpdateConversationSummary(job.conversation_id,'lead_created')}
   // A complete appointment draft is persisted immediately by the controlled backend tool.
   if (result.should_handoff) await supabase.from('conversations').update({ handling_mode: 'human' }).eq('id', job.conversation_id)
+}
+
+async function createOrUpdateLead(supabase: Awaited<ReturnType<typeof createServiceSupabaseClient>>, job: JobRow, result: AIResponse) {
+  const values={customer_id:job.customer_id,conversation_id:job.conversation_id,source:'whatsapp',notes:`AI detected lead intent: ${result.intent}`,source_message_id:job.inbound_message_id}
+  const {data:existing,error:selectError}=await supabase.from('leads').select('id').eq('source_message_id',job.inbound_message_id).maybeSingle()
+  if(selectError)throw selectError
+  const response=existing
+    ? await supabase.from('leads').update(values).eq('id',existing.id)
+    : await supabase.from('leads').insert(values)
+  if(response.error)throw response.error
+}
+
+export function extractAppointmentDetailsHeuristically(userMessage: string, assistantReply: string): Record<string, string> {
+  const result: Record<string, string> = {}
+
+  // 1. Extract Date
+  const dateRegex = /\b(today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/i
+  const userDateMatch = userMessage.match(dateRegex)
+  if (userDateMatch) {
+    result.preferred_date = userDateMatch[1].toLowerCase()
+  } else {
+    const replyDateMatch = assistantReply.match(dateRegex)
+    if (replyDateMatch) {
+      result.preferred_date = replyDateMatch[1].toLowerCase()
+    }
+  }
+
+  // 2. Extract Time
+  const timeRegex = /\b(\d{1,2}(?::\d{2})?\s*(?:am|pm))\b/i
+  const userTimeMatch = userMessage.match(timeRegex)
+  if (userTimeMatch) {
+    result.preferred_time = userTimeMatch[1].toLowerCase()
+  } else {
+    const replyTimeMatch = assistantReply.match(timeRegex)
+    if (replyTimeMatch) {
+      result.preferred_time = replyTimeMatch[1].toLowerCase()
+    }
+  }
+
+  // 3. Extract Service Name
+  const lowerMsg = userMessage.toLowerCase()
+  if (lowerMsg.includes('ecomm') || lowerMsg.includes('e-comm') || lowerMsg.includes('website')) {
+    result.requested_service_name = "Web Development"
+  } else if (lowerMsg.includes('brand')) {
+    result.requested_service_name = "Branding"
+  } else if (lowerMsg.includes('marketing')) {
+    result.requested_service_name = "Digital Marketing"
+  } else if (lowerMsg.includes('software')) {
+    result.requested_service_name = "Software Development"
+  } else if (lowerMsg.includes('app')) {
+    result.requested_service_name = "Mobile App Development"
+  } else if (lowerMsg.includes('ai') || lowerMsg.includes('automation')) {
+    result.requested_service_name = "AI & Digital Transformation"
+  }
+
+  // 4. Extract Requirement Summary
+  const reqMatch = userMessage.match(/(?:want to|need to|like to)\s+([^,.?!\n]+?)(?=\s+(?:arrange|book|schedule|appointment|my\s+number|my\s+phone|phone|email|\bto\b|\bat\b|\bon\b)|$)/i)
+  if (reqMatch) {
+    result.requirement_summary = reqMatch[1].trim()
+  } else {
+    result.requirement_summary = userMessage.slice(0, 150).trim()
+  }
+
+  return result
+}
+
+function inferAppointmentDraftTool(result: AIResponse, currentMessage: string) {
+  if(!result.should_book_appointment&&result.intent!=='appointment_booking')return undefined
+  const info=result.contextUpdates?.collectedInformation||{}
+  const allowed=['service_id','plan_id','requested_service_name','appointment_type','meeting_mode','preferred_date','preferred_time','timezone','customer_email','requirement_summary','customer_notes']
+  const args=Object.fromEntries(Object.entries(info).filter(([key,value])=>allowed.includes(key)&&value!==undefined&&value!==null&&value!==''))
+  
+  if (result.should_book_appointment && Object.keys(args).length === 0) {
+    const heuristics = extractAppointmentDetailsHeuristically(currentMessage, result.reply)
+    Object.entries(heuristics).forEach(([key, value]) => {
+      if (value) args[key] = value
+    })
+  }
+  
+  return Object.keys(args).length?{name:'createAppointmentDraft' as const,arguments:args}:undefined
 }
 
 function classifyError(error: unknown) {

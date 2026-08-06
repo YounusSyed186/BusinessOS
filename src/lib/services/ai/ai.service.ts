@@ -7,7 +7,7 @@ import { withTimeout } from './pipeline-timing'
 export const AIResponseSchema = z.object({
   reply: z.string().trim().min(1), intent: z.enum(['general_enquiry','business_information','service_enquiry','plan_enquiry','lead_capture','appointment_booking','appointment_change','human_handoff','unknown']).default('unknown'), confidence: z.number().min(0).max(1).default(0.5),
   should_handoff: z.boolean().default(false), should_create_lead: z.boolean().default(false), should_book_appointment: z.boolean().default(false),
-  collected_customer_data: z.object({ name: z.string().optional(), email: z.string().optional(), phone: z.string().optional() }).default({}),
+  collected_customer_data: z.object({ name: z.string().nullable().optional(), email: z.string().nullable().optional(), phone: z.string().nullable().optional() }).default({}),
   customerName: z.object({ detected:z.boolean(), value:z.string().optional(), needsConfirmation:z.boolean().optional() }).optional(),
   contextUpdates: z.object({ collectedInformation:z.record(z.unknown()).optional(), missingInformation:z.array(z.string()).optional(), unresolvedQuestions:z.array(z.string()).optional() }).optional(),
   requestedTool: z.object({ name:z.enum(['getBusinessDetails','getBusinessHours','getActiveServices','getServiceDetails','getServicePlans','getPlanDetails','comparePlans','getCustomerContext','updateCustomerName','getAppointmentAvailability','createAppointmentDraft','updateConversationContext','searchKnowledge','createLead','requestHumanHandoff']), arguments:z.record(z.unknown()) }).optional(),
@@ -18,16 +18,64 @@ export interface AIGeneration { result: AIResponse; model: string; inputTokens?:
 
 const intentAliases:Record<string,AIResponse['intent']>={general:'general_enquiry',greeting:'general_enquiry',list_all_services:'service_enquiry',service_details:'service_enquiry',pricing:'plan_enquiry',list_all_plans:'plan_enquiry',plan_comparison:'plan_enquiry',appointment:'appointment_booking',customer_support:'human_handoff',business_info:'business_information',handoff:'human_handoff'}
 const allowedSources=new Set(['conversation','customer','business_details','business_hours','services','plans','appointments','knowledge'])
+const allowedTools=new Set(['getBusinessDetails','getBusinessHours','getActiveServices','getServiceDetails','getServicePlans','getPlanDetails','comparePlans','getCustomerContext','updateCustomerName','getAppointmentAvailability','createAppointmentDraft','updateConversationContext','searchKnowledge','createLead','requestHumanHandoff'])
+const asRecord=(value:unknown):Record<string,unknown>|undefined=>value&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:undefined
+const asStringArray=(value:unknown)=>Array.isArray(value)?value.filter((item):item is string=>typeof item==='string') : undefined
+const replyKeys=['reply','response','message','answer','text','content','output','final','final_answer']
+function findReply(value:unknown,depth=0):string|undefined{
+  if(depth>3)return undefined
+  if(typeof value==='string'&&value.trim())return value
+  const record=asRecord(value)
+  if(!record)return undefined
+  for(const key of replyKeys){const found=findReply(record[key],depth+1);if(found)return found}
+  for(const key of Object.keys(record)){
+    if(replyKeys.includes(key))continue
+    const child=record[key]
+    if(child&&typeof child==='object'&&!Array.isArray(child)){
+      const found=findReply(child,depth+1)
+      if(found)return found
+    }
+  }
+  return undefined
+}
 export function normalizeAIResponsePayload(value:unknown):unknown{
   if(!value||typeof value!=='object'||Array.isArray(value))return value
   const payload={...(value as Record<string,unknown>)}
   if(typeof payload.reply!=='string'||!payload.reply.trim()){
-    const alias=['response','message','answer','text','content'].map(key=>payload[key]).find(item=>typeof item==='string'&&item.trim())
-    if(typeof alias==='string')payload.reply=alias
+    const alias=findReply(payload)
+    if(alias)payload.reply=alias
   }
   if(typeof payload.intent==='string'){const intent=payload.intent.trim().toLowerCase().replace(/[ -]+/g,'_');payload.intent=intentAliases[intent]||AIResponseSchema.shape.intent.safeParse(intent).success?intentAliases[intent]||intent:'unknown'}
+  const context=asRecord(payload.contextUpdates)
+  if(context){
+    const collected=asRecord(context.collectedInformation)||asRecord(context.collected_information)
+    const missing=asStringArray(context.missingInformation)||asStringArray(context.missing_information)
+    const unresolved=asStringArray(context.unresolvedQuestions)||asStringArray(context.unresolved_questions)
+    const normalizedContext:Record<string,unknown>={}
+    if(collected)normalizedContext.collectedInformation=collected
+    if(missing)normalizedContext.missingInformation=missing
+    if(unresolved)normalizedContext.unresolvedQuestions=unresolved
+    payload.contextUpdates=Object.keys(normalizedContext).length?normalizedContext:undefined
+  }else payload.contextUpdates=undefined
+  const requestedTool=asRecord(payload.requestedTool)||asRecord(payload.requested_tool)
+  if(requestedTool&&typeof requestedTool.name==='string'&&allowedTools.has(requestedTool.name)){
+    const args=asRecord(requestedTool.arguments)||asRecord(requestedTool.args)||{}
+    payload.requestedTool={name:requestedTool.name,arguments:args}
+    if(typeof payload.reply!=='string'||!payload.reply.trim())payload.reply='I will check that and prepare the next step.'
+  }else payload.requestedTool=undefined
   if(Array.isArray(payload.sourcesUsed))payload.sourcesUsed=Array.from(new Set(payload.sourcesUsed.filter((source):source is string=>typeof source==='string'&&allowedSources.has(source))))
   else payload.sourcesUsed=[]
+  const customerData = asRecord(payload.collected_customer_data)
+  if (customerData) {
+    const cleaned: Record<string, string> = {}
+    for (const key of ['name', 'email', 'phone']) {
+      const v = customerData[key]
+      if (typeof v === 'string' && v.trim()) {
+        cleaned[key] = v.trim()
+      }
+    }
+    payload.collected_customer_data = cleaned
+  }
   return payload
 }
 

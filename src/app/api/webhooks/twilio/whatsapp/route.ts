@@ -29,17 +29,33 @@ export async function POST(request: Request) {
   try {
     logger.webhook('Twilio WhatsApp webhook received', 'twilio', { requestId })
 
-    const formData = await request.formData()
-    const payload: any = {}
-    
-    // Convert FormData to object
-    formData.forEach((value, key) => {
-      payload[key] = value
-    })
+    const contentType = request.headers.get('content-type') || ''
+    let payload: any = {}
+    if (contentType.includes('multipart/form-data')) {
+      const formData = await request.formData()
+      formData.forEach((value, key) => {
+        payload[key] = value
+      })
+    } else {
+      const rawBody = await request.text()
+      payload = Object.fromEntries(new URLSearchParams(rawBody))
+    }
     const signature = request.headers.get('x-twilio-signature') || ''
     const authToken = process.env.TWILIO_AUTH_TOKEN || ''
     const publicRequestUrl = getPublicRequestUrl(request)
-    if (!authToken || !validateRequest(authToken, signature, publicRequestUrl, payload)) {
+    
+    // Diagnostic logging
+    console.log("DIAGNOSTIC - Twilio Signature Validation:");
+    console.log("  URL evaluated:", publicRequestUrl);
+    console.log("  Signature received:", signature);
+    console.log("  Auth Token configured:", authToken ? "present (length " + authToken.length + ")" : "missing");
+    console.log("  Payload keys:", Object.keys(payload));
+    console.log("  Payload values:", JSON.stringify(payload));
+    
+    const isValid = authToken && validateRequest(authToken, signature, publicRequestUrl, payload);
+    console.log("  Validation result:", isValid);
+
+    if (!isValid) {
       logger.warn('Rejected Twilio webhook with invalid signature', { requestId })
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 })
     }

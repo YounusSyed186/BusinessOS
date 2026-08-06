@@ -8,7 +8,7 @@ const templates:Record<ProcessingStatus,string[]>={
  searching_knowledge:['Let me check the relevant information for you. Please give me a moment.',"I'm looking through our available information so I can give you an accurate answer."],
  checking_services:['Let me check our current services for you.'],checking_plans:["I'm reviewing our available plans and pricing. Please give me a moment."],
  checking_business_details:["I'm checking the relevant business information now. Please give me a moment."],checking_availability:['Let me check the available appointment times for you.'],
- preparing_appointment:["I'm preparing the appointment details for your confirmation."],creating_summary:["I'm preparing the details needed for your request."],
+ preparing_appointment:["I'm preparing the appointment details now."],creating_summary:["I'm preparing the details needed for your request."],
  contacting_integration:["I'm checking that with the connected service. Please give me a moment."],requesting_human:["I'm connecting you with a team member who can assist you further."],
 }
 const classifications:Array<[RegExp,ProcessingOperationType,ProcessingStatus]>=[

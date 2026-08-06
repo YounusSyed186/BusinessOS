@@ -39,7 +39,15 @@ describe('deterministic AI response templates', () => {
     expect(reply).not.toContain('?')
   })
 
-  test('does not reopen a completed appointment confirmation', () => {
+  test('incomplete appointment drafts do not ask for email or confirmation', () => {
+    const reply = appointmentDraftReply(rules, { booked: false, missingInformation: ['preferred_time'], draft: { requested_service_name: 'SEO' } }, '')
+    expect(reply.toLowerCase()).not.toContain('email')
+    expect(reply.toLowerCase()).not.toContain('confirmation')
+    expect(reply.toLowerCase()).not.toContain('confirm')
+    expect(reply).toContain('preferred time')
+  })
+
+  test('does not reopen a completed appointment booking', () => {
     const reply = appointmentBookedReply(rules, { appointment_date: '2026-08-08', start_time: '10:00', timezone: 'Asia/Kolkata' })
     expect(reply).toContain('✅')
     expect(reply).not.toContain('?')

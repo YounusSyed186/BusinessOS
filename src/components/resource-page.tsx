@@ -88,12 +88,40 @@ export function ResourcePage({ title, description, endpoint, collectionKey, fiel
     </header>
 
     <div className="surface-card overflow-hidden">
-      <div className="flex flex-col gap-3 border-b p-4 sm:flex-row sm:items-center sm:justify-between"><label className="relative block w-full sm:max-w-sm"><span className="sr-only">Search {title}</span><Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-[var(--text-muted)]" /><input value={query} onChange={event => setQuery(event.target.value)} placeholder={`Search ${title.toLowerCase()}…`} className="field !mt-0 pl-9" /></label><p className="text-xs font-medium text-[var(--text-muted)]">{visible.length} {visible.length === 1 ? 'record' : 'records'}</p></div>
+      <div className="flex flex-col gap-3 border-b p-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-1 items-center gap-2 max-w-sm">
+          <label className="relative block w-full">
+            <span className="sr-only">Search {title}</span>
+            <Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-[var(--text-muted)]" />
+            <input value={query} onChange={event => setQuery(event.target.value)} placeholder={`Search ${title.toLowerCase()}…`} className="field !mt-0 pl-9" />
+          </label>
+          <button aria-label={`Refresh ${title}`} className="icon-button border bg-[var(--surface)] shrink-0" onClick={() => void load()} disabled={loading}>
+            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+          </button>
+        </div>
+        <p className="text-xs font-medium text-[var(--text-muted)]">{visible.length} {visible.length === 1 ? 'record' : 'records'}</p>
+      </div>
       {error && <div role="alert" className="m-4 flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700"><span>{error}</span><button className="font-semibold underline" onClick={() => void load()}>Retry</button></div>}
       {notice && <div role="status" className="m-4 flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700"><span>{notice}</span><button aria-label="Dismiss" onClick={() => setNotice('')}><X className="h-4 w-4" /></button></div>}
       {loading ? <Skeleton /> : paged.length === 0 ? <Empty title={title} message={emptyMessage} onCreate={fields.length ? () => setCreating(true) : undefined} /> : <>
-        <div className="hidden overflow-x-auto md:block"><table className="min-w-full"><thead className="bg-[var(--surface-raised)]"><tr>{columns.map(column => <th scope="col" key={column} className="px-5 py-3 text-left text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">{humanize(column)}</th>)}{(canDelete || canEdit) && <th scope="col" className="px-5 py-3 text-right text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">Actions</th>}</tr></thead><tbody className="divide-y">{paged.map(row => <tr key={row.id} className="group transition hover:bg-[var(--surface-raised)]">{columns.map((column, index) => <td key={column} className="max-w-xs px-5 py-4 text-sm"><span className={index === 0 ? 'font-semibold text-[var(--foreground)]' : 'text-[var(--text-muted)]'}>{index === 0 && detailBase ? <Link className="hover:text-[var(--primary)]" href={`${detailBase}/${row.id}`}>{format(row[column])}</Link> : formatCell(column, row[column])}</span></td>)}{(canDelete || canEdit) && <td className="whitespace-nowrap px-5 py-3 text-right">{canEdit && <button aria-label="Edit" onClick={() => setEditing(row)} className="icon-button inline-grid"><Edit3 className="h-4 w-4" /></button>}{canDelete && <button aria-label="Delete" onClick={() => void remove(row.id)} className="icon-button inline-grid hover:bg-red-50 hover:text-red-600"><Trash2 className="h-4 w-4" /></button>}</td>}</tr>)}</tbody></table></div>
-        <div className="divide-y md:hidden">{paged.map(row => <article key={row.id} className="p-4"><div className="flex items-start justify-between gap-3"><div className="min-w-0"><p className="truncate font-semibold">{detailBase ? <Link href={`${detailBase}/${row.id}`}>{format(row[columns[0]])}</Link> : format(row[columns[0]])}</p><div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3">{columns.slice(1, 5).map(column => <div key={column}><p className="text-[10px] font-bold uppercase tracking-wide text-[var(--text-muted)]">{humanize(column)}</p><div className="mt-1 truncate text-xs">{formatCell(column, row[column])}</div></div>)}</div></div><div className="flex">{canEdit && <button aria-label="Edit" className="icon-button" onClick={() => setEditing(row)}><Edit3 className="h-4 w-4" /></button>}{canDelete && <button aria-label="Delete" className="icon-button text-red-600" onClick={() => void remove(row.id)}><Trash2 className="h-4 w-4" /></button>}</div></div></article>)}</div>
+        <div className="max-h-[500px] overflow-y-auto">
+          <div className="hidden overflow-x-auto md:block">
+            <table className="min-w-full">
+              <thead className="sticky top-0 bg-[var(--surface-raised)] z-10">
+                <tr>
+                  {columns.map(column => <th scope="col" key={column} className="px-5 py-3 text-left text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">{humanize(column)}</th>)}
+                  {(canDelete || canEdit) && <th scope="col" className="px-5 py-3 text-right text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">Actions</th>}
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {paged.map(row => <tr key={row.id} className="group transition hover:bg-[var(--surface-raised)]">{columns.map((column, index) => <td key={column} className="max-w-xs px-5 py-4 text-sm"><span className={index === 0 ? 'font-semibold text-[var(--foreground)]' : 'text-[var(--text-muted)]'}>{index === 0 && detailBase ? <Link className="hover:text-[var(--primary)]" href={`${detailBase}/${row.id}`}>{format(row[column])}</Link> : formatCell(column, row[column])}</span></td>)}{(canDelete || canEdit) && <td className="whitespace-nowrap px-5 py-3 text-right">{canEdit && <button aria-label="Edit" onClick={() => setEditing(row)} className="icon-button inline-grid"><Edit3 className="h-4 w-4" /></button>}{canDelete && <button aria-label="Delete" onClick={() => void remove(row.id)} className="icon-button inline-grid hover:bg-red-50 hover:text-red-600"><Trash2 className="h-4 w-4" /></button>}</td>}</tr>)}
+              </tbody>
+            </table>
+          </div>
+          <div className="divide-y md:hidden">
+            {paged.map(row => <article key={row.id} className="p-4"><div className="flex items-start justify-between gap-3"><div className="min-w-0"><p className="truncate font-semibold">{detailBase ? <Link href={`${detailBase}/${row.id}`}>{format(row[columns[0]])}</Link> : format(row[columns[0]])}</p><div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3">{columns.slice(1, 5).map(column => <div key={column}><p className="text-[10px] font-bold uppercase tracking-wide text-[var(--text-muted)]">{humanize(column)}</p><div className="mt-1 truncate text-xs">{formatCell(column, row[column])}</div></div>)}</div></div><div className="flex">{canEdit && <button aria-label="Edit" className="icon-button" onClick={() => setEditing(row)}><Edit3 className="h-4 w-4" /></button>}{canDelete && <button aria-label="Delete" className="icon-button text-red-600" onClick={() => void remove(row.id)}><Trash2 className="h-4 w-4" /></button>}</div></div></article>)}
+          </div>
+        </div>
         {totalPages > 1 && <footer className="flex items-center justify-between border-t px-4 py-3"><p className="text-xs text-[var(--text-muted)]">Page {page} of {totalPages}</p><div className="flex gap-1"><button aria-label="Previous page" className="icon-button" disabled={page === 1} onClick={() => setPage(current => current - 1)}><ChevronLeft /></button><button aria-label="Next page" className="icon-button" disabled={page === totalPages} onClick={() => setPage(current => current + 1)}><ChevronRight /></button></div></footer>}
       </>}
     </div>
