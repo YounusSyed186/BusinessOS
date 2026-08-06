@@ -25,7 +25,7 @@ try {
     }
     process.env[key] = val;
   });
-} catch (err) {
+} catch (err: any) {
   console.warn("Could not read .env file:", err.message);
 }
 
@@ -92,14 +92,14 @@ async function run() {
       responseStyle: 'conversational'
     },
     customer: {
-      name: structured.customer.name,
-      preferredName: structured.customer.preferred_name,
-      email: structured.customer.email,
-      nameVerified: structured.customer.name_verified
+      name: structured.customer?.name,
+      preferredName: structured.customer?.preferred_name,
+      email: structured.customer?.email,
+      nameVerified: structured.customer?.name_verified
     },
     conversation: {
-      summary: structured.conversation.conversation_summary,
-      intent: structured.conversation.detected_intent,
+      summary: structured.conversation?.conversation_summary,
+      intent: structured.conversation?.detected_intent,
       unresolvedQuestions: structured.context?.unresolved_questions
     },
     currentMessage: msg.content,

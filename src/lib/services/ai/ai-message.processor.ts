@@ -109,8 +109,10 @@ export async function processQueuedAIMessage(job: JobRow): Promise<void> {
         if(raced.completed)result=raced.value
         else{await sendIntermediateMessage({operationId:operation.id,conversationId:job.conversation_id,customerId:job.customer_id,inboundMessageId:job.inbound_message_id,providerName:job.provider,provider,to:customer.phone_number,status:classification.status});result=await work}
       }else result=await work
-      const modelName=contactValueAppearsInMessage(result.collected_customer_data.name,messageResult.data.content)?result.collected_customer_data.name:undefined
-      const modelEmail=contactValueAppearsInMessage(result.collected_customer_data.email,messageResult.data.content)?result.collected_customer_data.email:undefined
+      const collectedName = result.collected_customer_data.name ?? undefined
+      const collectedEmail = result.collected_customer_data.email ?? undefined
+      const modelName=contactValueAppearsInMessage(collectedName,messageResult.data.content)?collectedName:undefined
+      const modelEmail=contactValueAppearsInMessage(collectedEmail,messageResult.data.content)?collectedEmail:undefined
       const modelPersisted=await persistCustomerContact({customerId:job.customer_id,conversationId:job.conversation_id,existing:structured.customer,details:{name:modelName,email:modelEmail,nameCorrection:directContact.nameCorrection,emailCorrection:directContact.emailCorrection}})
       if(modelPersisted.updatedName){structured.customer.name=modelPersisted.name;structured.customer.preferred_name=modelPersisted.name;structured.customer.name_verified=true}
       if(modelPersisted.updatedEmail)structured.customer.email=modelPersisted.email
